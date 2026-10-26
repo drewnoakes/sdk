@@ -140,7 +140,7 @@ public class Program
         TelemetryEventEntry.SendFiltered(new ParseResultWithGlobalJsonState(parseResult, s_globalJsonState));
         if (genericCommandHelp || parseResult.CanBeInvoked())
         {
-            return CommandInvocation.ExecuteInternalCommand(parseResult, ProcessLifecycle.CancellationToken);
+            return CommandInvocation.ExecuteInternalCommand(parseResult, ProcessLifecycle.CancellationToken, args);
         }
 
         try
