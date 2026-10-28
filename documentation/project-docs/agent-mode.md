@@ -425,8 +425,78 @@ a no-op, or resident execution.
 
 ## Follow-up work
 
-This checklist tracks follow-ups for the current buildx integration, not the full
-Agent Mode roadmap or a committed delivery schedule.
+This checklist tracks prototype integration work, not the full Agent Mode roadmap
+or a committed delivery schedule.
+
+### Roslyn compiler-cache opt-in
+
+**Status:** strategy only; not enabled by this prototype yet.
+[dotnet/roslyn#86078](https://github.com/dotnet/roslyn/pull/86078) merged on
+27 October 2026 and adds the `UseRoslynCompilerCache` MSBuild opt-in.
+The [Roslyn contract at that revision][roslyn-cache] supports C# and VB on the
+.NET compiler-server path. It enables deterministic compilation/source-root mapping,
+disables Source Link, and stops automatically appending the source revision to
+informational version. These are observable build/debugging metadata changes,
+not merely an alternative location for cached outputs.
+
+Our current `Microsoft.Net.Compilers.Toolset` pin is `5.13.0-1.26508.114` and the
+assembled Roslyn targets lack that property. Evaluating `UseRoslynCompilerCache=true`
+against this payload does not activate the new feature/settings. Do not treat
+an enabled property or a successful build as evidence of compiler-cache use.
+
+Recommended implementation sequence:
+
+1. **Qualify a containing compiler payload first.** Prefer a matched, exactly pinned
+   compiler/task/targets payload containing the merged change, consumed through the
+   SDK's normal dependency/layout owners. Do not hand-edit generated dependency props
+   or update unrelated dependencies just to acquire this feature. A narrowly recorded
+   backport of the Roslyn target change is a fallback if flow is unavailable, not a
+   reason to reproduce its feature/path/metadata recipe in the CLI. Keep the existing
+   FastBuild package pin unchanged.
+2. **Make caching a separate Agent Mode capability.** Reuse the telemetry detector and
+   explicit Agent Mode enable/disable policy, but do not require buildx provisioning,
+   argument eligibility, or a successful redirection. The default should reach both
+   ordinary MSBuild compilation (including build preparation in `run`/`test`) and the
+   buildx path. This does not require redirecting `dotnet test` itself. Dispatch
+   recursion bypass must suppress re-dispatch, not clear inherited compiler-cache
+   settings.
+3. **Use Roslyn's umbrella property, not raw user-property rewriting.** Apply a scoped
+   `UseRoslynCompilerCache=true` default before MSBuild evaluation/client/server startup,
+   without overwriting an explicit environment/project/CLI opt-out. An environment
+   default is one supported transport and allows normal project/MSBuild precedence;
+   verify that every in-process and resident evaluation sees the intended value.
+   Do not route a caller's arbitrary `-p:` overrides to buildx. Reuse/audit the existing
+   [LLM build-adjustment hook](../../src/Cli/dotnet/Commands/Run/CommonRunHelpers.cs)
+   for stock paths, while accounting for buildx bypassing that hook.
+4. **Separate cache/server identities.** Start with a trusted, per-user cache outside
+   worktrees so equivalent compilations in fresh worktrees can reuse it. Respect
+   explicit Roslyn cache-location features and `ROSLYN_CACHE_PATH`. Set no low-level
+   path variable while caching is off: Roslyn can use that variable to enable caching
+   independently of the umbrella property. Stop/restart the owned buildx/compiler
+   processes when switching profiles, and isolate buildx cache/provenance state across
+   cache-on/off or toolchain changes; the pinned buildx package's environment-identity
+   limitations make late ambient mutation unsafe.
+5. **Prove use and correctness, then expose the profile.** Test C# and VB cache stores
+   and actual hits across two real source-controlled worktrees, including after a
+   compiler-server restart. Verify DLL/PDB/reference/XML outputs, source/define/
+   reference/analyzer/generator edits, failures, explicit opt-outs, no-agent controls,
+   and stock fallback plus resident buildx execution. Respect
+   `UseSharedCompilation=false`; unavailable compiler-server caching is not a cache hit.
+   A same-worktree buildx/MSBuild no-op is also not a Roslyn cache hit.
+
+**Known upstream correctness gap:** Roslyn still documents that cached successful
+compilations do not replay warnings/other diagnostics. Retain the earlier `CS1030`
+warning-replay negative control and pursue the fix in Roslyn; SDK logging cannot
+reconstruct lost diagnostics. Until fixed, enabling this is an explicitly experimental
+benchmark profile with that limitation disclosed, not a claim of diagnostic parity.
+The opt-in's Source Link/versioning changes also need to be accepted and documented;
+custom repository versioning may still prevent cross-worktree hits.
+
+For measurement, compare stock/buildx with Roslyn caching off/on as separate axes.
+Keep metadata normalization constant when attributing cache speedups. Prove hit/miss
+with compiler-server evidence (documented cache statistics/events), and summarize
+requested versus effective caching on the console rather than adding an SDK disk
+logger. Retain per-user access controls: cache contents are trusted compilation inputs.
 
 ### Cross-platform demo setup (macOS first)
 
@@ -560,3 +630,4 @@ This is not dynamically loading an arbitrary managed client DLL into a native bi
 [fastbuild-client]: https://devdiv.visualstudio.com/DevDiv/_git/vs-green?path=%2Ffastbuild%2FFastBuild%2FServer%2FServerClient.cs&version=GCadfaba2f64419fc82261665e10e8cb7f90399fbd
 [fastbuild-server]: https://devdiv.visualstudio.com/DevDiv/_git/vs-green?path=%2Ffastbuild%2FFastBuild.Server%2FServerHost.cs&version=GCadfaba2f64419fc82261665e10e8cb7f90399fbd
 [fastbuild-loop]: https://devdiv.visualstudio.com/DevDiv/_git/vs-green?path=%2Ffastbuild%2FFastBuild.Server%2FBuildLoop.cs&version=GCadfaba2f64419fc82261665e10e8cb7f90399fbd
+[roslyn-cache]: https://github.com/dotnet/roslyn/blob/a30cbe10aca4e742ef6dcea4fdb0069c4b3bd736/docs/compilers/Design/compiler-output-cache-experiment.md
