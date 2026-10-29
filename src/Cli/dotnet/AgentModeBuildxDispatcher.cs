@@ -134,7 +134,7 @@ internal static class AgentModeBuildxDispatcher
             return false;
         }
 
-        // Microsoft.FastBuild is not an argv-transparent dotnet build replacement. Unknown forms
+        // BuildX is not an argv-transparent dotnet build replacement. Unknown forms
         // must remain with the SDK before launching anything, rather than losing a switch or retrying.
         List<string> options = [];
         string? target = null;
@@ -184,37 +184,27 @@ internal static class AgentModeBuildxDispatcher
                     reason = "output-path-override";
                     return false;
                 case "c" or "configuration" or "f" or "framework" or "v" or "verbosity":
+                    if (spelling != spelling.ToLowerInvariant())
+                    {
+                        return false;
+                    }
+                    options.Add(argument);
                     if (value is null && ++i < arguments.Length)
                     {
                         value = arguments[i];
+                        options.Add(value);
                     }
                     if (string.IsNullOrEmpty(value))
                     {
                         reason = "missing-option-value:" + name;
                         return false;
                     }
-                    if (name is "v" or "verbosity")
-                    {
-                        if (!Enum.TryParse(value, ignoreCase: true, out VerbosityOptions verbosity) || !Enum.IsDefined(verbosity))
-                        {
-                            reason = "invalid-verbosity";
-                            return false;
-                        }
-                        options.Add("--verbosity");
-                        options.Add(verbosity.ToString());
-                        break;
-                    }
-                    if (value.IndexOfAny([';', ',', '"']) >= 0)
+                    // The native client represents typed build dimensions as MSBuild assignments internally.
+                    if (name is not ("v" or "verbosity") && value.IndexOfAny([';', ',', '"']) >= 0)
                     {
                         reason = "unsupported-option-value:" + name;
                         return false;
                     }
-                    string propertyName = name switch
-                    {
-                        "c" or "configuration" => "Configuration",
-                        _ => "TargetFramework"
-                    };
-                    options.Add($"-p:{propertyName}={value}");
                     break;
                 case "no-restore" or "no-incremental":
                     if (value is not null) { return false; }
@@ -222,7 +212,7 @@ internal static class AgentModeBuildxDispatcher
                     break;
                 case "nologo" or "no-logo":
                     if (value is not null) { return false; }
-                    // This package has no product logo; its spawned SDK also defaults to nologo.
+                    options.Add(argument.ToLowerInvariant());
                     break;
                 default:
                     return false;
@@ -279,7 +269,7 @@ internal static class AgentModeBuildxDispatcher
 
         string dotnetRoot = Path.GetDirectoryName(dotnetHostPath)!;
         startInfo.Environment[BypassVariable] = "1";
-        startInfo.Environment["FASTBUILD_SDK_PATH"] = sdkDirectory;
+        startInfo.Environment["BUILDX_SDK_PATH"] = sdkDirectory;
         startInfo.Environment["DOTNET_HOST_PATH"] = dotnetHostPath;
         startInfo.Environment["DOTNET_NOLOGO"] = "1";
         startInfo.Environment["PATH"] = dotnetRoot + Path.PathSeparator + startInfo.Environment["PATH"];

@@ -2,7 +2,7 @@
 name: agent-mode-buildx
 description: >-
   Provision, run, and verify the local .NET Agent Mode buildx prototype. Use when an
-  agent needs ordinary dotnet build to route to the pinned internal Microsoft.FastBuild
+  agent needs ordinary dotnet build to route to the pinned internal Microsoft.DotNet.BuildX
   tool through a custom SDK, or needs to reproduce or clean up that environment.
 license: MIT
 ---
@@ -22,9 +22,9 @@ are tracked separately from buildx routing.
 1. From the root of your `dotnet/sdk` checkout on Windows (a regular clone or Git worktree), run
    `pwsh -NoProfile -File .github\skills\agent-mode-buildx\scripts\Prototype.ps1 Setup`.
    It bootstraps the SDK pinned by `global.json`, installs exactly
-   **Microsoft.FastBuild 11.9.10-preview** into that checkout, builds a Release redist,
+   **Microsoft.DotNet.BuildX 11.11.34-preview** into that checkout, builds a Release redist,
    and creates the native apphost and unchanged packaged server bundle under
-   `artifacts\agent-mode\build-server\<version>`. Keep that scoped `FASTBUILD_SERVER_EXE` mitigation;
+   `artifacts\agent-mode\build-server\<version>`. Keep that scoped `BUILDX_SERVER_EXE` mitigation;
    otherwise redirected command capture can wait for daemon idle expiry. Add `-Interactive` only when the
    existing Azure Artifacts credential provider needs sign-in. Do not copy tokens or
    add credentials to the repository.
@@ -33,8 +33,8 @@ are tracked separately from buildx routing.
    explicit upgrade using the guide's
    [qualification and rollback procedure](../../../documentation/project-docs/agent-mode.md#updating-the-pinned-buildx-package).
    Keep this published pin rather than packaging/substituting a local tool. Follow the
-   [new-CLI migration checklist](../../../documentation/project-docs/agent-mode.md#migration-after-the-native-cli-compatibility-package-ships)
-   before removing compatibility mappings when a containing package becomes available.
+   [native-CLI qualification checklist](../../../documentation/project-docs/agent-mode.md#native-cli-package-migration)
+   for subsequent package upgrades; the current pin already supports native typed options.
 2. Run the same script with `Verify`. Require its real-package builds and output checks
    to pass; the activation banner or a fake provider alone is not end-to-end evidence.
    Inspect `artifacts\agent-mode\verification.json` and the adjacent per-command logs.

@@ -11,8 +11,8 @@ diagnostics, failure behavior, and an explicit opt-out.
 ## Buildx integration
 
 Ordinary `dotnet build` can use the experimental buildx engine inside an agent session.
-This prototype explicitly provisions the internal `Microsoft.FastBuild` package; its
-packaged command is still named `dotnet-fastbuild`. There is no automatic acquisition
+This prototype explicitly provisions the internal `Microsoft.DotNet.BuildX` package,
+invoked as `dotnet-buildx` (or `dotnet buildx`). There is no automatic acquisition
 or update service yet. A future public design may acquire and service buildx
 independently of SDK releases, using a tool such as `dnx`; this remains undecided.
 
@@ -29,9 +29,9 @@ tool package.
 | Component | Function | Invoked by |
 | --- | --- | --- |
 | Custom SDK CLI | Detects agent context, checks eligibility, and selects stock or accelerated execution. | The ordinary `dotnet` host after SDK selection; NativeAOT build handling retains its managed fallback. |
-| Packaged `dotnet-fastbuild` client | Makes incremental-build decisions and orchestrates work. | The [SDK dispatcher](../../src/Cli/dotnet/AgentModeBuildxDispatcher.cs), with translated arguments and the selected SDK/host context. |
-| Generated `fastbuild-server.exe` launcher | Starts the unchanged managed server using the Windows launch workaround described below. | The FastBuild client, through `FASTBUILD_SERVER_EXE`, when a resident server needs starting. |
-| Packaged `fastbuild-server.dll` | Hosts MSBuild from the selected SDK and reuses its evaluation/build state across requests. | The launcher at startup; subsequent build requests arrive from the client over a local named pipe. |
+| Packaged `dotnet-buildx` client | Makes incremental-build decisions and orchestrates work. | The [SDK dispatcher](../../src/Cli/dotnet/AgentModeBuildxDispatcher.cs), with translated arguments and the selected SDK/host context. |
+| Generated `buildx-server.exe` launcher | Starts the unchanged managed server using the Windows launch workaround described below. | The BuildX client, through `BUILDX_SERVER_EXE`, when a resident server needs starting. |
+| Packaged `buildx-server.dll` | Hosts MSBuild from the selected SDK and reuses its evaluation/build state across requests. | The launcher at startup; subsequent build requests arrive from the client over a local named pipe. |
 
 The relevant flows are:
 
@@ -44,7 +44,7 @@ The relevant flows are:
 2. **Accelerated build:** `dotnet build` reaches the SDK dispatcher, which starts the
    packaged client with `--server`. The client connects to an existing compatible
    workspace server or starts the launcher with pipe/workspace/SDK arguments. The
-   dispatcher supplies `FASTBUILD_SDK_PATH`; the client forwards it as `--sdk`, and the
+   dispatcher supplies `BUILDX_SDK_PATH`; the client forwards it as `--sdk`, and the
    server registers that SDK's MSBuild. Build requests, diagnostics, and results pass
    over the named pipe. The client returns an exit code to the SDK, which returns it
    to the caller without replaying the operation through another engine.
@@ -55,14 +55,14 @@ The relevant flows are:
    inherit the dispatch bypass to prevent recursion.
 4. **Shutdown:** the prototype's `Stop` action asks the client to stop this sample's
    server through its pipe and checks that it exits. It separately shuts down the
-   private SDK's MSBuild worker/compiler servers; those are not the FastBuild server.
-   Without an explicit stop, the FastBuild server has its own idle timeout.
+   private SDK's MSBuild worker/compiler servers; those are not the BuildX server.
+   Without an explicit stop, the BuildX server has its own idle timeout.
 
 The pinned package sources define [client startup and IPC][fastbuild-client],
 [server SDK registration][fastbuild-server], and
 [resident MSBuild state and lifetime][fastbuild-loop]. The SDK borrows the apphost
 template for this local workaround; ownership of the resident server remains with
-FastBuild.
+BuildX.
 
 ### Setup, run, and cleanup
 
@@ -87,7 +87,7 @@ exit
 pwsh -NoProfile -File $prototype Stop
 ```
 
-`Setup` installs exactly **Microsoft.FastBuild 11.9.10-preview** from
+`Setup` installs exactly **Microsoft.DotNet.BuildX 11.11.34-preview** from
 `https://devdiv.pkgs.visualstudio.com/_packaging/dotnet-core-internal-tooling/nuget/v3/index.json`
 into `artifacts\agent-mode\tools`. Add `-Interactive` if the existing credential provider
 requires sign-in. It uses the bootstrap SDK pinned by `global.json` and runs
@@ -96,8 +96,8 @@ Use `-Configuration Debug` consistently for a Debug environment. Do not copy a d
 experiment's SDK or loose accelerator binaries into this layout.
 
 The checked-in `Prototype.ps1` is the pin for this isolated `--tool-path` installation:
-`--version [11.9.10-preview]`, with package SHA-256
-`7D05F8ADB468576C9D80E7BAA092037B1CAB38DFC7AD9D5B467831367555173B`.
+`--version [11.11.34-preview]`, with package SHA-256
+`F7B594E6857D1A2D874A650C2169FD50DCD0290C24AF5D0B2C752AD61A9378EE`.
 It never runs `tool update` or selects the latest version. Setup and subsequent actions
 check the installed tool's reported version and package hash, failing on drift rather
 than silently accepting or updating it. Upgrading requires an explicit edit to both
@@ -105,26 +105,26 @@ checked-in pins followed by the real-package verification. The repository-wide t
 manifest is not used for this private installation.
 
 The setup also creates a native apphost for the **unchanged packaged server DLLs** under
-`artifacts\agent-mode\build-server\11.9.10-preview`, using the bootstrap SDK's apphost
+`artifacts\agent-mode\build-server\11.11.34-preview`, using the bootstrap SDK's apphost
 template and `Microsoft.NET.HostModel`. This versioned directory contains only the
-buildx server bundle, not all Agent Mode tooling: the generated `fastbuild-server.exe`,
-packaged `fastbuild-server.dll`, runtime/dependency metadata, and
+buildx server bundle, not all Agent Mode tooling: the generated `buildx-server.exe`,
+packaged `buildx-server.dll`, runtime/dependency metadata, and
 `Microsoft.Build.Locator.dll`. The launcher starts the managed server; it does not
 make the server itself NativeAOT-compiled.
 
 Verification and the child shell explicitly set
-`FASTBUILD_SERVER_EXE` to that launcher. This is a local provisioning **mitigation** for
+`BUILDX_SERVER_EXE` to that launcher. This is a local provisioning **mitigation** for
 Windows handle inheritance: the package's managed-sidecar launch redirects its three
 standard streams, but an additional captured caller pipe can still survive in the
 resident process and prevent EOF after the build client exits. The native apphost uses
-FastBuild's existing Windows shell-detached launch instead. No accelerator source or
+BuildX's existing Windows shell-detached launch instead. No accelerator source or
 packaged DLL is rebuilt, and verification records their matching SHA-256 hashes.
 The launcher copies the SDK muxer's Win32 resources, including its `longPathAware`
 manifest, rather than using the bare apphost template's manifest. Verification also
 resolves and copies an assembly from a path longer than 260 characters through the
 resident server, and observes the same actual server PID across entry modes.
 
-The upstream correction belongs in FastBuild's managed-server launch/qualification:
+The upstream correction belongs in BuildX's managed-server launch/qualification:
 ensure that no caller capture handles survive daemon creation, not merely that the
 three standard streams are replaced. An absolute-host shell-detached launch or a
 RID-specific packaged apphost needs upstream qualification. The local launcher is not
@@ -149,7 +149,7 @@ SDK regression tests remain under `AgentModeBuildxTests`; run them through the
 `Shell` changes only a child process's environment. Exit it to undo the configuration.
 Agent detection is still required there; a human can set `DOTNET_AGENT_MODE=on` in
 that child shell for an explicit local opt-in.
-`Stop` addresses this sample workspace's FastBuild server and uses the private SDK's
+`Stop` addresses this sample workspace's BuildX server and uses the private SDK's
 MSBuild shutdown command plus its exact compiler DLL's `-shutdown` entry point.
 It does not enumerate compiler toolsets in the shared NuGet cache. `Setup` also shuts
 those down before rebuilding, avoiding Windows file locks on the redist. No global
@@ -166,9 +166,9 @@ leak into the parent shell:
 pwsh -NoProfile -Command {
   $repo = (Get-Location).Path
   $env:PATH = "$repo\artifacts\bin\redist\Release\dotnet;$env:PATH"
-  $env:DOTNET_AGENT_BUILDX_PATH = "$repo\artifacts\agent-mode\tools\dotnet-fastbuild.exe"
-  $env:FASTBUILD_SERVER_EXE = "$repo\artifacts\agent-mode\build-server\11.9.10-preview\fastbuild-server.exe"
-  $env:FASTBUILD_CACHE_DIR = "$repo\artifacts\agent-mode\cache"
+  $env:DOTNET_AGENT_BUILDX_PATH = "$repo\artifacts\agent-mode\tools\dotnet-buildx.exe"
+  $env:BUILDX_SERVER_EXE = "$repo\artifacts\agent-mode\build-server\11.11.34-preview\buildx-server.exe"
+  $env:BUILDX_CACHE_DIR = "$repo\artifacts\agent-mode\cache"
   $env:DOTNET_AGENT_MODE = 'auto'
   $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = '0'
   $env:DOTNET_GENERATE_ASPNET_CERTIFICATE = '0'
@@ -195,16 +195,16 @@ Treat a version change as an explicit compatibility update, not routine demo set
 A newer feed version is a candidate, not automatically a supported version.
 
 **Current integration decision:** keep the custom SDK targeting the published,
-hash-pinned `11.9.10-preview` package. Do not substitute a locally built tool into
-XiaoYun's evaluation environment while the newer CLI work is being integrated.
-The [new-CLI migration checklist](#migration-after-the-native-cli-compatibility-package-ships)
-below identifies what can be simplified after a qualified containing package ships.
+hash-pinned `Microsoft.DotNet.BuildX 11.11.34-preview` package. Do not substitute a
+locally built tool into XiaoYun's evaluation environment.
+The [native-CLI qualification checklist](#native-cli-package-migration)
+below records the migration and the checks required for subsequent updates.
 
 1. **Discover without updating.** Query the authorized feed, including prereleases:
 
    ```powershell
    $feed = 'https://devdiv.pkgs.visualstudio.com/_packaging/dotnet-core-internal-tooling/nuget/v3/index.json'
-   .\.dotnet\dotnet.exe package search Microsoft.FastBuild --source $feed --prerelease --exact-match --format json
+   .\.dotnet\dotnet.exe package search Microsoft.DotNet.BuildX --source $feed --prerelease --exact-match --format json
    ```
 
 2. **Inspect an isolated candidate.** Deliberately choose an exact version from that
@@ -212,24 +212,24 @@ below identifies what can be simplified after a qualified containing package shi
    different release. Use an empty candidate directory, leaving the working demo alone:
 
    ```powershell
-   $candidateVersion = '11.9.10-preview'
+   $candidateVersion = '11.11.34-preview'
    $candidateDirectory = Join-Path (Get-Location) "artifacts\agent-mode\candidates\$candidateVersion"
    if (Test-Path -LiteralPath $candidateDirectory) {
      throw 'Choose an empty candidate directory; do not overwrite a previous qualification.'
    }
-   .\.dotnet\dotnet.exe tool install Microsoft.FastBuild --tool-path $candidateDirectory `
+   .\.dotnet\dotnet.exe tool install Microsoft.DotNet.BuildX --tool-path $candidateDirectory `
      --source $feed --version "[$candidateVersion]" --no-cache
    if ($LASTEXITCODE -ne 0) { throw 'Candidate package acquisition failed.' }
    .\.dotnet\dotnet.exe tool list --tool-path $candidateDirectory --format json
-   $candidatePackage = Join-Path $candidateDirectory ".store\microsoft.fastbuild\$candidateVersion\microsoft.fastbuild\$candidateVersion\microsoft.fastbuild.$candidateVersion.nupkg"
+   $candidatePackage = Join-Path $candidateDirectory ".store\microsoft.dotnet.buildx\$candidateVersion\microsoft.dotnet.buildx\$candidateVersion\microsoft.dotnet.buildx.$candidateVersion.nupkg"
    Get-FileHash -LiteralPath $candidatePackage -Algorithm SHA256
-   & (Join-Path $candidateDirectory 'dotnet-fastbuild.exe') --help
+   & (Join-Path $candidateDirectory 'dotnet-buildx.exe') --help
    ```
 
    Use the existing credential provider (`--interactive` if needed), never an embedded
    token. Inspect the package's source/release changes, tool command, runtime requirement,
    supported arguments, and server payload layout. In particular, this prototype assumes
-   `dotnet-fastbuild` and `tools\net10.0\any\server`; a renamed command or changed layout
+   `dotnet-buildx` and `tools\net10.0\any\server`; a renamed command or changed layout
    requires corresponding implementation changes, not just new version/hash values.
    Reassess whether the Windows server-launch workaround is still necessary.
 
@@ -241,8 +241,9 @@ below identifies what can be simplified after a qualified containing package shi
    in [Prototype.ps1](../../.github/skills/agent-mode-buildx/scripts/Prototype.ps1) to the
    candidate's exact version and acquired SHA-256. Update this guide and the
    [skill](../../.github/skills/agent-mode-buildx/SKILL.md), including versioned example
-   paths. Setup intentionally rejects an installed tool that does not match the pins;
-   changing the constants without moving the old installation aside is not an upgrade.
+   paths. Setup intentionally rejects an installed tool that does not match the pins.
+   Keep renamed packages in separate installations too: the new settings do not address
+   an old FastBuild server, so stop it using the old script before switching versions.
 
 4. **Provision and qualify before a demo.** Run `Setup` to install the new exact pin and
    regenerate its server launcher, then `Verify` to exercise the real package. Require
@@ -261,24 +262,19 @@ below identifies what can be simplified after a qualified containing package shi
    `Verify` before using the restored demo; do not accept a failing candidate merely
    because it is the newest package.
 
-### Migration after the native CLI compatibility package ships
+### Native CLI package migration
 
-The native FastBuild work is being prepared as one CLI-compatibility review sequence,
-with separate rebuild-semantics, typed-alias, and no-dependencies commits. The broader
-environment/cache/server-identity correction is separate. Neither local commits nor
-a merged PR change the CLI API of the package already pinned here.
+The prototype now consumes `Microsoft.DotNet.BuildX 11.11.34-preview`, source commit
+`9f741fb41067df8677ef4ab2856558ba057f2e0b`. That commit contains the merge of
+[the CLI compatibility change](https://devdiv.visualstudio.com/DevDiv/_git/vs-green/pullrequest/799658).
+It replaces the old `Microsoft.FastBuild 11.9.10-preview` package. Its command,
+server files, and environment prefix are now `dotnet-buildx`, `buildx-server`, and
+`BUILDX_*`; old `FASTBUILD_*` settings are not the configuration contract for this pin.
 
-Do not preemptively switch the SDK adapter to the new spellings. Once a feed package
-containing the native changes is available, follow the upgrade procedure above and
-qualify the **installed package**, then make these focused changes in
-[TryGetBuildxArguments](../../src/Cli/dotnet/AgentModeBuildxDispatcher.cs):
-
-| Input | Current package bridge | Simplification after package qualification |
-| --- | --- | --- |
-| Typed configuration/framework options | Synthesize `-p:Configuration=...` / `-p:TargetFramework=...`. | Forward the original supported typed aliases and value tokens; remove the property-name synthesis and typed-value punctuation restriction where native parsing proves equivalent. |
-| Verbosity | Parse the SDK enum and re-emit `--verbosity <value>`. | Forward supported separated/attached native aliases; remove the adapter's enum parsing and re-emission after checking valid/invalid values and repeated-option precedence. |
-| No-logo | Consume the spelling without forwarding it. | Forward the native no-logo option after checking logo suppression on supported engines. The Agent Mode activation notice is separate. |
-| `--no-incremental` | Forward unchanged through the package's existing rebuild alias. | Keep unchanged; qualify actual Rebuild behavior, not only option parsing. Never rewrite SDK `--force` to this flag. |
+[TryGetBuildxArguments](../../src/Cli/dotnet/AgentModeBuildxDispatcher.cs) now forwards
+the original allowlisted configuration/framework aliases, verbosity spellings, and
+no-logo switches. It no longer synthesizes `-p:` transport for typed options or parses
+and re-emits verbosity values. `--no-incremental` remains unchanged.
 
 Keep the complete-argument eligibility check, response-file/raw-input protection,
 target discovery, selected SDK/host context, recursion bypass, console notices, and
@@ -288,11 +284,10 @@ forced restore, and environment-sensitive cases need their own semantic support.
 Native no-dependencies support may itself use a stock build; its presence is not an
 acceleration benefit and does not require adding an extra client hop in this SDK.
 
-Acceptance before deleting a bridge:
+Repeat these qualification checks for any subsequent package migration:
 
 - [ ] Record the exact published package version/hash and evidence that it contains
-  the reviewed native changes. Keep `11.9.10-preview` until then; do not infer a future
-  version from a branch or commit.
+  the reviewed native changes; do not infer compatibility from a version number alone.
 - [ ] Use the real candidate to prove Release configuration and framework selection
   across cold, no-op, and edited builds with correct output, selected SDK, and actual
   server reuse. Cover separated/attached spellings, values with spaces, repeated
@@ -324,7 +319,7 @@ Running SDK-side Agent Mode dispatch directly in the native CLI is
 | `DOTNET_AGENT_DISPATCH_BYPASS=1` | Stock behavior in nested SDK invocations; overrides mode validation. |
 
 For a different consumer, prepend the custom redist to **that process's** PATH and set
-both the absolute tool path and the scoped `FASTBUILD_SERVER_EXE` launcher override.
+both the absolute tool path and the scoped `BUILDX_SERVER_EXE` launcher override.
 Preserve normal `global.json` selection: an older pinned SDK
 will not gain this behavior just because another SDK is on PATH. Do not modify the
 consumer's SDK policy without permission.
@@ -332,21 +327,21 @@ consumer's SDK policy without permission.
 Supported forms are an existing explicit `.csproj`, `.vbproj`, `.sln`, `.slnx`, or
 `.slnf`, or an unambiguous default/directory target resolved by the SDK's existing
 project/solution helper. The adapter targets the **pinned package's actual capabilities**,
-not unshipped changes in other FastBuild branches. Arguments are passed individually,
-including values with spaces. Only modeled build dimensions are translated;
+not unshipped changes in other BuildX branches. Arguments are passed individually,
+including values with spaces. Known native option spellings are preserved;
 explicit MSBuild property overrides remain on the original SDK path.
 
 | `dotnet build` input | Pinned-package mapping or fallback |
 | --- | --- |
-| `-c` / `--configuration`, `-f` / `--framework` | `-p:Configuration=...` / `-p:TargetFramework=...`; separated, colon, and equals values are recognized for the SDK's aliases. |
-| `-v` / `--verbosity` / MSBuild verbosity aliases | Canonical `--verbosity <value>`, including `-v:minimal`. |
+| `-c` / `--configuration`, `-f` / `--framework` | Forward original separated, colon, or equals spelling/value tokens to the package's native parser. |
+| `-v` / `--verbosity` / MSBuild verbosity aliases | Forward unchanged, including `-v:minimal`. |
 | `/p:Name=Value`, `-property:...`, other property-prefix aliases | Stock SDK for **all** explicit properties, including `Configuration` or `TargetFramework` expressed this way; emit a property-override explanation. Accepting a property syntactically does not establish cache correctness. |
-| `--nologo`, `--no-logo`, `-nologo`, `/nologo` | Consume the compatibility flag; the package has no product logo and the child SDK uses `DOTNET_NOLOGO=1`. The Agent Mode activation notice remains. |
+| `--nologo`, `--no-logo`, `-nologo`, `/nologo` | Forward unchanged for native suppression. The Agent Mode activation notice remains. |
 | `--no-restore` | Forward unchanged. |
 | `--no-incremental` | Forward the package's existing rebuild alias unchanged; never rewrite it as `--force`. The package may perform one stock Rebuild internally rather than use its resident engine. |
 | `--output` / `-o`, `--artifacts-path`, `--version-suffix` | Stock SDK until their cache identity/invalidation semantics are established; do not translate these into generic properties. |
-| `--force` | Stock SDK: this means forced **restore**, not FastBuild's conflicting rebuild flag. |
-| `--no-dependencies`, explicit `BuildProjectReferences` property | Stock SDK: the pinned package otherwise schedules its own dependency closure. |
+| `--force` | Stock SDK: this means forced **restore**, not Rebuild; BuildX rejects it rather than misinterpreting it. |
+| `--no-dependencies`, explicit `BuildProjectReferences` property | Stock SDK. The package now supports exact no-dependencies via one ordinary build, but adding a client hop would not accelerate it. |
 | Explicit targets such as `/t:test`, binary-log/logger switches | Stock SDK; do not silently drop targets, requested log paths, or logging behavior. |
 
 Help, directives, explicit response files, queries, multiple/missing/ambiguous targets,
@@ -358,13 +353,16 @@ reconcile that environment with resident-server identity. Broader environment pa
 is still upstream work; passing all arguments is not a substitute for that work.
 This is a bounded prototype, not a claim of universal build-system compatibility.
 Configuration and target framework are dedicated request/cache dimensions in the
-pinned package; the SDK currently expresses those typed options using the package's
-`-p:` transport. This does not enable user-supplied generic properties. Native CLI
-configuration/framework aliases are being prepared upstream; consuming a qualified
-package with those aliases can remove that transport translation.
+pinned package and are forwarded as typed native options. This does not enable
+user-supplied generic properties.
+Typed values containing semicolons, commas, or quotes remain stock because the native
+client still represents them as MSBuild assignments internally. Uppercase MSBuild
+verbosity spellings also remain stock rather than reaching its case-sensitive parser.
+Duplicate configuration/framework options retain the SDK's own parse errors instead
+of being reinterpreted using the package's last-value-wins behavior.
 
 On activation the CLI emits a short localized runtime message. It pins the package's
-`FASTBUILD_SDK_PATH` to the already selected SDK, supplies the selected host/root to the
+`BUILDX_SDK_PATH` to the already selected SDK, supplies the selected host/root to the
 child, explicitly selects the packaged server mode, and prevents recursive dispatch.
 Standard SDK process/reaper infrastructure preserves streams, working directory,
 interruption handling, and the child exit code. A failed accelerator build is **not**
@@ -452,7 +450,7 @@ Recommended implementation sequence:
    or update unrelated dependencies just to acquire this feature. A narrowly recorded
    backport of the Roslyn target change is a fallback if flow is unavailable, not a
    reason to reproduce its feature/path/metadata recipe in the CLI. Keep the existing
-   FastBuild package pin unchanged.
+   BuildX package pin unchanged.
 2. **Make caching a separate Agent Mode capability.** Reuse the telemetry detector and
    explicit Agent Mode enable/disable policy, but do not require buildx provisioning,
    argument eligibility, or a successful redirection. The default should reach both
@@ -557,9 +555,9 @@ discovery utility, and missing original-argument/host-context plumbing described
 below; a clean native publish and execution proof are still required. This does
 not require compiling the MSBuild engine with AOT.
 
-This SDK-only option is distinct from loading the FastBuild engine into the SDK or
+This SDK-only option is distinct from loading the BuildX engine into the SDK or
 the generated native apphost used by this demo. It would leave the external
-FastBuild client/server unchanged and may still incur their managed-runtime startup.
+BuildX client/server unchanged and may still incur their managed-runtime startup.
 A complementary [native Agent Mode tool option](#nativeaot-agent-mode-tool-with-an-integrated-build-client)
 could address client startup as well; the two optimizations can be investigated
 independently or together.
@@ -600,9 +598,9 @@ SDK rather than learned or explicitly selected by the agent. The user's entry po
 would remain ordinary `dotnet build`. The tool could provide a home for buildx and
 future toolchain integrations without moving those implementations into the SDK.
 
-For the build integration, assess compiling the FastBuild **client** into this tool
+For the build integration, assess compiling the BuildX **client** into this tool
 with NativeAOT, as build-time library/source composition. That could avoid launching
-the existing managed FastBuild client as another process. The resident MSBuild server
+the existing managed BuildX client as another process. The resident MSBuild server
 could remain managed and separate, communicating with the native client through its
 existing IPC protocol; this does not assume MSBuild itself can be compiled with AOT.
 This is not dynamically loading an arbitrary managed client DLL into a native binary.
@@ -627,7 +625,7 @@ This is not dynamically loading an arbitrary managed client DLL into a native bi
   cold and warm timings, process/runtime startup, and size. A tool-only change still
   pays the SDK's managed fallback until SDK-side native dispatch is implemented.
 
-[fastbuild-client]: https://devdiv.visualstudio.com/DevDiv/_git/vs-green?path=%2Ffastbuild%2FFastBuild%2FServer%2FServerClient.cs&version=GCadfaba2f64419fc82261665e10e8cb7f90399fbd
-[fastbuild-server]: https://devdiv.visualstudio.com/DevDiv/_git/vs-green?path=%2Ffastbuild%2FFastBuild.Server%2FServerHost.cs&version=GCadfaba2f64419fc82261665e10e8cb7f90399fbd
-[fastbuild-loop]: https://devdiv.visualstudio.com/DevDiv/_git/vs-green?path=%2Ffastbuild%2FFastBuild.Server%2FBuildLoop.cs&version=GCadfaba2f64419fc82261665e10e8cb7f90399fbd
+[fastbuild-client]: https://devdiv.visualstudio.com/DevDiv/_git/vs-green?path=%2Fbuildx%2FBuildX%2FServer%2FServerClient.cs&version=GC9f741fb41067df8677ef4ab2856558ba057f2e0b
+[fastbuild-server]: https://devdiv.visualstudio.com/DevDiv/_git/vs-green?path=%2Fbuildx%2FBuildX.Server%2FServerHost.cs&version=GC9f741fb41067df8677ef4ab2856558ba057f2e0b
+[fastbuild-loop]: https://devdiv.visualstudio.com/DevDiv/_git/vs-green?path=%2Fbuildx%2FBuildX.Server%2FBuildLoop.cs&version=GC9f741fb41067df8677ef4ab2856558ba057f2e0b
 [roslyn-cache]: https://github.com/dotnet/roslyn/blob/a30cbe10aca4e742ef6dcea4fdb0069c4b3bd736/docs/compilers/Design/compiler-output-cache-experiment.md
