@@ -32,9 +32,9 @@ foreach (string file in Directory.EnumerateFiles(source))
     }
 }
 
-// Keep the packaged DLLs unchanged; an apphost selects FastBuild's Windows shell-detached launch.
-string host = Path.Combine(destination, "fastbuild-server.exe");
-HostWriter.CreateAppHost(template, host, "fastbuild-server.dll", assemblyToCopyResourcesFrom: muxer);
+// Keep the packaged DLLs unchanged; an apphost selects BuildX's Windows shell-detached launch.
+string host = Path.Combine(destination, "buildx-server.exe");
+HostWriter.CreateAppHost(template, host, "buildx-server.dll", assemblyToCopyResourcesFrom: muxer);
 if (!IsLongPathAware(host))
 {
     throw new IOException($"The generated server host lost the SDK's long-path manifest: {host}");

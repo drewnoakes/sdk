@@ -19,13 +19,13 @@ $stateDirectory = Join-Path $repositoryRoot 'artifacts\agent-mode'
 $cacheDirectory = Join-Path $stateDirectory 'cache'
 $bootstrap = Join-Path $repositoryRoot '.dotnet\dotnet.exe'
 $toolDirectory = Join-Path $stateDirectory 'tools'
-$buildx = Join-Path $toolDirectory 'dotnet-fastbuild.exe'
-$packageVersion = '11.9.10-preview'
-$packageSha256 = '7D05F8ADB468576C9D80E7BAA092037B1CAB38DFC7AD9D5B467831367555173B'
-$package = Join-Path $toolDirectory ".store\microsoft.fastbuild\$packageVersion\microsoft.fastbuild\$packageVersion\microsoft.fastbuild.$packageVersion.nupkg"
+$buildx = Join-Path $toolDirectory 'dotnet-buildx.exe'
+$packageVersion = '11.11.34-preview'
+$packageSha256 = 'F7B594E6857D1A2D874A650C2169FD50DCD0290C24AF5D0B2C752AD61A9378EE'
+$package = Join-Path $toolDirectory ".store\microsoft.dotnet.buildx\$packageVersion\microsoft.dotnet.buildx\$packageVersion\microsoft.dotnet.buildx.$packageVersion.nupkg"
 $packagedServer = Join-Path (Split-Path $package) 'tools\net10.0\any\server'
 $serverDirectory = Join-Path $stateDirectory "build-server\$packageVersion"
-$serverHost = Join-Path $serverDirectory 'fastbuild-server.exe'
+$serverHost = Join-Path $serverDirectory 'buildx-server.exe'
 $feed = 'https://devdiv.pkgs.visualstudio.com/_packaging/dotnet-core-internal-tooling/nuget/v3/index.json'
 $redist = Join-Path $repositoryRoot "artifacts\bin\redist\$Configuration\dotnet"
 $hostPath = Join-Path $redist 'dotnet.exe'
@@ -79,10 +79,10 @@ function Check([bool] $Condition, [string] $Message) {
 function Assert-PinnedTool {
     $result = Invoke-Captured $bootstrap @('tool', 'list', '--tool-path', $toolDirectory, '--format', 'json') $repositoryRoot
     Check ($result.ExitCode -eq 0) "Could not inspect the installed tool version: $($result.StdErr)"
-    $tools = @((($result.StdOut | ConvertFrom-Json).data) | Where-Object packageId -EQ 'microsoft.fastbuild')
-    Check ($tools.Count -eq 1) "The private tool directory must contain Microsoft.FastBuild $packageVersion."
-    Check ($tools[0].version -ceq $packageVersion) "Expected Microsoft.FastBuild $packageVersion; found $($tools[0].version). Automatic updates are not supported."
-    Check ($tools[0].commands -contains 'dotnet-fastbuild') 'The pinned tool command is missing.'
+    $tools = @((($result.StdOut | ConvertFrom-Json).data) | Where-Object packageId -EQ 'microsoft.dotnet.buildx')
+    Check ($tools.Count -eq 1) "The private tool directory must contain Microsoft.DotNet.BuildX $packageVersion."
+    Check ($tools[0].version -ceq $packageVersion) "Expected Microsoft.DotNet.BuildX $packageVersion; found $($tools[0].version). Automatic updates are not supported."
+    Check ($tools[0].commands -contains 'dotnet-buildx') 'The pinned tool command is missing.'
     Check ((Test-Path -LiteralPath $package) -and (Test-Path -LiteralPath $buildx)) 'The pinned tool installation is incomplete.'
     Check ((Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash -ceq $packageSha256) 'The installed package differs from the checked-in SHA-256 pin. Refusing to use it.'
 }
@@ -105,7 +105,7 @@ function Run-Check([string] $Name, [string[]] $Arguments, [bool] $Dispatch, [boo
 }
 
 function Get-SampleServers {
-    Get-CimInstance Win32_Process -Filter "Name = 'fastbuild-server.exe'" | Where-Object {
+    Get-CimInstance Win32_Process -Filter "Name = 'buildx-server.exe'" | Where-Object {
         $_.ExecutablePath -eq $serverHost -and (
             $_.CommandLine.Contains('--workspace "' + $sample + '" ') -or
             $_.CommandLine.Contains('--workspace ' + $sample + ' '))
@@ -172,7 +172,7 @@ try {
         Invoke-Checked (Join-Path $repositoryRoot 'build.cmd') @('-c', $Configuration, '-binaryLog',
             '-binaryLogName', 'AgentModeBuildx.binlog')
         if (-not (Test-Path -LiteralPath $package)) {
-            $installArguments = @('tool', 'install', 'Microsoft.FastBuild', '--tool-path', $toolDirectory,
+            $installArguments = @('tool', 'install', 'Microsoft.DotNet.BuildX', '--tool-path', $toolDirectory,
                 '--add-source', $feed, '--version', "[$packageVersion]", '--no-cache')
             if ($Interactive) { $installArguments += '--interactive' }
             Invoke-Checked $bootstrap $installArguments
@@ -186,7 +186,7 @@ try {
         Check ($null -ne $template) "The bootstrap SDK apphost template for $rid is missing."
         Invoke-Checked $bootstrap @((Join-Path $PSScriptRoot 'CreatePackagedServerHost.cs'), '--',
             $packagedServer, $template.FullName, $serverDirectory, $bootstrap)
-        Write-Host "Provisioned Microsoft.FastBuild $packageVersion. Custom SDK: $hostPath"
+        Write-Host "Provisioned Microsoft.DotNet.BuildX $packageVersion. Custom SDK: $hostPath"
         return
     }
 
@@ -210,9 +210,9 @@ try {
     $env:DOTNET_ROOT = $redist
     $env:PATH = "$redist$([IO.Path]::PathSeparator)$env:PATH"
     $env:DOTNET_ROLL_FORWARD_TO_PRERELEASE = '1'
-    $env:FASTBUILD_SDK_PATH = $sdkDirectory
-    $env:FASTBUILD_SERVER_EXE = $serverHost
-    $env:FASTBUILD_CACHE_DIR = $cacheDirectory
+    $env:BUILDX_SDK_PATH = $sdkDirectory
+    $env:BUILDX_SERVER_EXE = $serverHost
+    $env:BUILDX_CACHE_DIR = $cacheDirectory
     $env:DOTNET_AGENT_DISPATCH_BYPASS = $null
     $env:DOTNET_AGENT_MODE = $null
     $env:DOTNET_AGENT_BUILDX_PATH = $buildx
@@ -319,6 +319,12 @@ try {
         $env:DOTNET_AGENT_BUILDX_PATH = $buildx
         $null = Run-Check 'supported-arguments' @('build', 'Sample.csproj', '-c', 'Release', '-f', $targetFramework,
             '-v', 'quiet', '--no-restore') $true
+        $releaseSdk = Get-Content -LiteralPath (Join-Path $sample "obj\Release\$targetFramework\agent-sdk.txt") -Raw
+        Check ($releaseSdk.Contains($sdkDirectory) -and $releaseSdk.Contains($identity.Version)) 'Native typed options did not select the expected Release/framework/SDK output.'
+        $null = Run-Check 'configuration-with-spaces' @('build', '-c', 'Release with spaces', '-f', $targetFramework,
+            '--no-restore') $true
+        $run = Invoke-Captured $hostPath @((Join-Path $sample "bin\Release with spaces\$targetFramework\Sample.dll")) $sample
+        Check (($run.ExitCode -eq 0) -and ($run.StdOut.Trim() -eq 'agent-buildx-edited')) 'The native configuration value with spaces produced incorrect output.'
         $propertyFallback = Run-Check 'property-override' @('build', 'Sample.csproj', '-c', 'Release', '-f', $targetFramework,
             '--no-restore', '-p:AgentModeProbe=hello world') $false
         Check ($propertyFallback.StdErr.Contains('buildx skipped due to MSBuild property override')) 'The explicit-property fallback notice was not emitted.'
@@ -330,6 +336,19 @@ try {
         $null = Run-Check 'rebuild' @('build', '--no-incremental') $true
         $null = Run-Check 'logo-and-aliases' @('build', '--nologo', '--configuration=Debug', "-f:$targetFramework",
             '-v:minimal', '--no-restore') $true
+        $null = Run-Check 'native-repeat-verbosity' @('build', '--configuration=Debug',
+            "--framework=$targetFramework", '-v:normal', '--verbosity=quiet', '--no-logo', '--no-restore') $true
+        $null = Run-Check 'duplicate-configuration' @('build', '-c:Release', '--configuration=Debug') $false $false
+        $nativeConfiguration = Invoke-Captured $buildx @($project, '-c:Release', '--configuration=Debug',
+            "--framework=$targetFramework", '-v:q', '--no-restore') $sample
+        Check ($nativeConfiguration.ExitCode -eq 0) 'The renamed package rejected repeated native configuration options.'
+        $nativeClient = Invoke-Captured $buildx @($project, '--no-dependencies', '--no-restore', '-v:q', '/nologo') $sample
+        ($nativeClient.StdOut + $nativeClient.StdErr) | Set-Content -LiteralPath (Join-Path $stateDirectory 'native-no-dependencies.log')
+        Check ($nativeClient.ExitCode -eq 0) 'The renamed package rejected its native no-dependencies option.'
+        $nativeForce = Invoke-Captured $buildx @($project, '--force') $sample
+        Check ($nativeForce.ExitCode -eq 2) 'The renamed package did not reject the forced-restore/rebuild collision.'
+        $nativeVerbosity = Invoke-Captured $buildx @($project, '-v:invalid') $sample
+        Check ($nativeVerbosity.ExitCode -eq 2) 'The renamed package did not reject invalid native verbosity.'
         $fallback = Run-Check 'no-dependencies' @('build', '--no-dependencies', '--no-restore') $false
         Check ($fallback.StdErr.Contains('Agent mode: using the stock SDK (unsupported-option:no-dependencies).')) 'The default console fallback notice was not emitted.'
         $null = Run-Check 'force-restore' @('build', '--force') $false
@@ -355,7 +374,7 @@ try {
         New-Item -ItemType Directory -Path $longDirectory -Force | Out-Null
         $longReference = Join-Path $longDirectory 'LongReference.dll'
         Check ($longReference.Length -gt 260) 'The long-path probe must exceed MAX_PATH.'
-        Copy-Item -LiteralPath (Join-Path $packagedServer 'fastbuild-server.dll') -Destination $longReference -Force
+        Copy-Item -LiteralPath (Join-Path $packagedServer 'buildx-server.dll') -Destination $longReference -Force
         $null = Run-Check 'long-path-reference' @('build', "-p:LongPathReference=$longReference") $false
         # Qualify the generated launcher separately; the SDK intentionally declines raw property overrides.
         $serverProbe = Invoke-Captured $buildx @($project, '--server', "-p:LongPathReference=$longReference") $sample
@@ -371,8 +390,9 @@ try {
         [pscustomobject]@{
             Status = 'passed'
             CompletedUtc = [DateTime]::UtcNow.ToString('O')
-            Package = 'Microsoft.FastBuild'
+            Package = 'Microsoft.DotNet.BuildX'
             PackageVersion = $packageVersion
+            PackageSourceCommit = '9f741fb41067df8677ef4ab2856558ba057f2e0b'
             PackageSha256 = (Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash
             ServerHost = $serverHost
             ServerHostSha256 = (Get-FileHash -LiteralPath $serverHost -Algorithm SHA256).Hash

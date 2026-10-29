@@ -59,17 +59,17 @@ public class AgentModeBuildxTests : SdkTest
         AgentModeBuildxDispatcher.TryGetBuildxArguments(
             Parser.Parse(arguments), arguments, directory, out string[] translated).Should().BeTrue();
         translated.Should().Equal(
-            project, "--server", "-p:Configuration=Release", $"-p:TargetFramework={ToolsetInfo.CurrentTargetFramework}",
-            "--no-restore", "--verbosity", "quiet");
+            project, "--server", "-c", "Release", "-f", ToolsetInfo.CurrentTargetFramework,
+            "--no-restore", "-v", "quiet");
     }
 
     [TestMethod]
-    [DataRow("--configuration=Release", "-p:Configuration=Release")]
-    [DataRow("-c:Release", "-p:Configuration=Release")]
-    [DataRow("--framework=net11.0", "-p:TargetFramework=net11.0")]
-    [DataRow("-f:net11.0", "-p:TargetFramework=net11.0")]
+    [DataRow("--configuration=Release", "--configuration=Release")]
+    [DataRow("-c:Release", "-c:Release")]
+    [DataRow("--framework=net11.0", "--framework=net11.0")]
+    [DataRow("-f:net11.0", "-f:net11.0")]
     [DataRow("--no-incremental", "--no-incremental")]
-    public void NormalizesCompatibleOptions(string argument, string expected)
+    public void PreservesNativeCompatibleOptions(string argument, string expected)
     {
         string directory = TestAssetsManager.CreateTestDirectory(identifier: argument.Replace(':', '_')).Path;
         string project = Path.Combine(directory, "App.csproj");
@@ -86,7 +86,7 @@ public class AgentModeBuildxTests : SdkTest
     [DataRow("/v:minimal")]
     [DataRow("--verbosity=minimal")]
     [DataRow("-verbosity:minimal")]
-    public void NormalizesVerbosity(string argument)
+    public void PreservesNativeVerbosity(string argument)
     {
         string directory = TestAssetsManager.CreateTestDirectory(identifier: argument.Replace(':', '_')).Path;
         string project = Path.Combine(directory, "App.csproj");
@@ -94,7 +94,7 @@ public class AgentModeBuildxTests : SdkTest
         string[] arguments = ["build", argument];
         AgentModeBuildxDispatcher.TryGetBuildxArguments(Parser.Parse(arguments), arguments, directory,
             out string[] translated).Should().BeTrue();
-        translated.Should().Equal(project, "--server", "--verbosity", "minimal");
+        translated.Should().Equal(project, "--server", argument);
     }
 
     [TestMethod]
@@ -102,7 +102,7 @@ public class AgentModeBuildxTests : SdkTest
     [DataRow("--no-logo")]
     [DataRow("-nologo")]
     [DataRow("/nologo")]
-    public void AcceptsLogoSuppressionWithoutSendingAnUnknownSwitch(string argument)
+    public void ForwardsNativeLogoSuppression(string argument)
     {
         string directory = TestAssetsManager.CreateTestDirectory(identifier: argument).Path;
         string project = Path.Combine(directory, "App.csproj");
@@ -110,7 +110,7 @@ public class AgentModeBuildxTests : SdkTest
         string[] arguments = ["build", argument];
         AgentModeBuildxDispatcher.TryGetBuildxArguments(Parser.Parse(arguments), arguments, directory,
             out string[] translated).Should().BeTrue();
-        translated.Should().Equal(project, "--server");
+        translated.Should().Equal(project, "--server", argument);
     }
 
     [TestMethod]
@@ -128,6 +128,18 @@ public class AgentModeBuildxTests : SdkTest
             out string[] translated, out string reason).Should().BeFalse();
         translated.Should().BeEmpty();
         reason.Should().Be("msbuild-property-override");
+    }
+
+    [TestMethod]
+    public void PreservesRepeatedVerbosityOrder()
+    {
+        string directory = TestAssetsManager.CreateTestDirectory().Path;
+        string project = Path.Combine(directory, "App.csproj");
+        File.WriteAllText(project, "<Project />");
+        string[] arguments = ["build", "-c", "Release", "-f", "net11.0", "-v:q", "-v", "minimal"];
+        AgentModeBuildxDispatcher.TryGetBuildxArguments(Parser.Parse(arguments), arguments, directory,
+            out string[] translated).Should().BeTrue();
+        translated.Should().Equal([project, "--server", .. arguments.Skip(1)]);
     }
 
     [TestMethod]
@@ -164,6 +176,11 @@ public class AgentModeBuildxTests : SdkTest
     [DataRow("--property:Configuration=Release", "msbuild-property-override")]
     [DataRow("--output=out", "output-path-override")]
     [DataRow("--artifacts-path:out", "output-path-override")]
+    [DataRow("--configuration=Debug;Optimize=true", "unsupported-option-value:configuration")]
+    [DataRow("--configuration=Debug,Release", "unsupported-option-value:configuration")]
+    [DataRow("--configuration=\"Debug\"", "unsupported-option-value:configuration")]
+    [DataRow("-f:net11.0;Optimize=true", "unsupported-option-value:f")]
+    [DataRow("/V:minimal", "unsupported-option:v")]
     public void ReportsIncompatibleSemanticsBeforeLaunching(string argument, string expectedReason)
     {
         string directory = TestAssetsManager.CreateTestDirectory(identifier: expectedReason.Replace(':', '_')).Path;
@@ -216,6 +233,7 @@ public class AgentModeBuildxTests : SdkTest
     [DataRow("build --disable-build-servers")]
     [DataRow("build --runtime win-x64")]
     [DataRow("build --verbosity invalid")]
+    [DataRow("build -c Debug --configuration=Release")]
     [DataRow("build App.csproj Another.csproj")]
     [DataRow("build missing.csproj")]
     [DataRow("test App.csproj")]
@@ -250,7 +268,7 @@ public class AgentModeBuildxTests : SdkTest
         startInfo.UseShellExecute.Should().BeFalse();
         startInfo.WorkingDirectory.Should().Be(Environment.CurrentDirectory);
         startInfo.Environment[AgentModeBuildxDispatcher.BypassVariable].Should().Be("1");
-        startInfo.Environment["FASTBUILD_SDK_PATH"].Should().Be(sdk);
+        startInfo.Environment["BUILDX_SDK_PATH"].Should().Be(sdk);
         startInfo.Environment["DOTNET_HOST_PATH"].Should().Be(host);
         startInfo.Environment["DOTNET_ROOT"].Should().Be(Path.GetDirectoryName(host));
         startInfo.Environment["PATH"].Should().StartWith(Path.GetDirectoryName(host) + Path.PathSeparator);
@@ -278,7 +296,7 @@ public class AgentModeBuildxTests : SdkTest
         File.WriteAllText(Path.Combine(asset.Path, "Program.cs"), """
             System.Console.WriteLine("buildx-probe");
             System.Console.WriteLine(System.Environment.GetEnvironmentVariable("DOTNET_AGENT_DISPATCH_BYPASS"));
-            System.Console.WriteLine(System.Environment.GetEnvironmentVariable("FASTBUILD_SDK_PATH"));
+            System.Console.WriteLine(System.Environment.GetEnvironmentVariable("BUILDX_SDK_PATH"));
             System.Console.WriteLine(System.Environment.CurrentDirectory);
             foreach (string argument in args) System.Console.WriteLine(argument);
             return 37;
@@ -312,8 +330,9 @@ public class AgentModeBuildxTests : SdkTest
             .And.Contain("1" + Environment.NewLine)
             .And.Contain(asset.Path)
             .And.Contain("--server")
-            .And.Contain("-p:Configuration=Release with spaces");
-        result.StdOut.Should().NotContain("Microsoft.FastBuild");
+            .And.Contain("-c" + Environment.NewLine + "Release with spaces")
+            .And.NotContain("-p:Configuration=");
+        result.StdOut.Should().NotContain("Microsoft.DotNet.BuildX");
         if (!SdkTestContext.IsLocalized())
         {
             result.StdOut.Should().Contain("Agent mode: using experimental buildx.");
