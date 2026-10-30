@@ -421,6 +421,25 @@ A buildx notice means the real client was selected, not proof of resident engine
 or a performance gain: the package's own output may show an internal stock build,
 a no-op, or resident execution.
 
+### GitHub Copilot CLI
+
+The same scoped environment works with the standalone GitHub Copilot CLI. Verify that
+`copilot --version` resolves to an installed CLI, not an unprovisioned editor launcher.
+Open the configured `Shell -WorkingDirectory C:\path\to\consumer` described above,
+then start `copilot` there. Leave `DOTNET_AGENT_MODE` unset or `auto`; do not manufacture
+an agent marker or force mode `on` for this check.
+
+Copilot CLI 1.0.105 was exercised with this package and custom SDK. Its shell tool set
+`COPILOT_CLI=1`, which the [shared detector](../../src/Cli/dotnet/Telemetry/LLMEnvironmentDetectorForTelemetry.cs)
+already recognizes. With inherited agent markers cleared, the non-agent control stayed
+stock, while the actual CLI agent's ordinary `dotnet build` calls used buildx.
+For a smoke test, ask the agent to build and execute a small application, repeat without
+edits, change a printed literal, and rebuild and execute it again. Require actual output
+changes and unchanged assembly hash/timestamp for the no-op case, not just a successful
+agent summary. An explicit property such as `-p:AgentModeCliProbe=stock-control` should
+still produce the stock fallback notice and preserve the property. Capture the CLI's
+local transcript for evidence; this exercise is not a performance benchmark.
+
 ## Follow-up work
 
 This checklist tracks prototype integration work, not the full Agent Mode roadmap
