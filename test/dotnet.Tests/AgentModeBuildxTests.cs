@@ -412,6 +412,52 @@ public class AgentModeBuildxTests : SdkTest
             .And.Contain("-c" + Environment.NewLine + "Release with spaces");
     }
 
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void AcquisitionFailureRunsTheOriginalBuildAndPreservesItsResult(bool compilationFails)
+    {
+        var asset = TestAssetsManager.CopyTestAsset("TestAppSimple", identifier: compilationFails.ToString()).WithSource();
+        if (compilationFails)
+        {
+            File.WriteAllText(Path.Combine(asset.Path, "Program.cs"), "this is not valid C#;");
+        }
+        string feed = Directory.CreateDirectory(Path.Combine(asset.Path, "empty-feed")).FullName;
+        File.WriteAllText(Path.Combine(asset.Path, "NuGet.Config"), $"""
+            <configuration>
+              <packageSources>
+                <clear />
+                <add key="empty" value="{feed}" />
+              </packageSources>
+            </configuration>
+            """);
+
+        var result = new DotnetCommand(Log, "build")
+            .WithWorkingDirectory(asset.Path)
+            .WithEnvironmentVariable("AI_AGENT", "github_copilot_app_agent")
+            .WithEnvironmentVariable(AgentModeBuildxDispatcher.ModeVariable, "auto")
+            .WithEnvironmentVariable(AgentModeBuildxDispatcher.BypassVariable, "")
+            .WithEnvironmentVariable(AgentModeBuildxDispatcher.BuildxPathVariable, "")
+            .WithEnvironmentVariable("NUGET_PACKAGES", Path.Combine(asset.Path, "packages"))
+            .Execute();
+
+        if (compilationFails)
+        {
+            result.Should().Fail();
+            result.StdOut.Should().Contain("error CS");
+        }
+        else
+        {
+            result.Should().Pass();
+            File.Exists(Path.Combine(asset.Path, "bin", "Debug", ToolsetInfo.CurrentTargetFramework, "TestAppSimple.dll"))
+                .Should().BeTrue();
+        }
+        result.StdErr.Should().Contain("tool-acquisition-failed")
+            .And.Contain("Microsoft.DotNet.BuildX")
+            .And.Contain(AgentModeBuildxDispatcher.ModeVariable + "=off");
+        result.StdOut.Should().NotContain("Agent mode: using experimental buildx.");
+    }
+
     private TestAsset CreateToolFeed(string packageId, string commandName, string identifier)
     {
         const string projectName = "AgentToolProbe";

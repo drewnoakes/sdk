@@ -160,6 +160,10 @@
     <value>Agent mode: using experimental buildx.</value>
     <comment>{Locked="buildx"}</comment>
   </data>
+  <data name="AgentModeToolAcquisitionFailed" xml:space="preserve">
+    <value>Agent mode: could not acquire {0}; using the stock SDK (tool-acquisition-failed).{1}Cause: {2}{1}Configure a NuGet feed containing {0}, install the tool, or set {3}=off to use the stock SDK.</value>
+    <comment>{0} is a package ID, {1} is a newline, {2} is the acquisition error, and {3} is an environment variable name. {Locked="tool-acquisition-failed"}</comment>
+  </data>
   <data name="AgentModeBuildxInvalidPath" xml:space="preserve">
     <value>Set {0} to the absolute path of the trusted buildx executable or managed assembly installed for this prototype.</value>
     <comment>{0} is an environment variable name. {Locked="buildx"}</comment>

@@ -74,6 +74,11 @@ internal static class AgentModeBuildxDispatcher
             {
                 ConfigureCommand(command);
                 ReportActivation(parseResult, command.StartInfo);
+            }, error =>
+            {
+                Reporter.Error.WriteLine(string.Format(CliCommandStrings.AgentModeToolAcquisitionFailed,
+                    "Microsoft.DotNet.BuildX", Environment.NewLine, error.Message.Split('\n', 2)[0].Trim(), ModeVariable));
+                return Parser.InvokeAsync(parseResult, cancellationToken).GetAwaiter().GetResult();
             });
             reason = "supported";
             return true;

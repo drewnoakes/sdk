@@ -32,14 +32,14 @@ internal sealed class ToolExecuteCommand : CommandBase<ToolExecuteCommandDefinit
     private readonly string[] _sources;
     private readonly string[] _addSource;
     private readonly VerbosityOptions _verbosity;
-    private readonly IToolPackageDownloader _toolPackageDownloader =
-        ToolPackageFactory.CreateToolPackageStoresAndDownloader().downloader;
+    private readonly IToolPackageDownloader _toolPackageDownloader;
 
     private readonly RestoreActionConfig _restoreActionConfig;
 
     private readonly ToolManifestFinder _toolManifestFinder;
 
-    public ToolExecuteCommand(ParseResult result, ToolManifestFinder? toolManifestFinder = null, string? currentWorkingDirectory = null)
+    public ToolExecuteCommand(ParseResult result, ToolManifestFinder? toolManifestFinder = null,
+        string? currentWorkingDirectory = null, IToolPackageDownloader? toolPackageDownloader = null)
         : base(result)
     {
         _packageToolIdentityArgument = result.GetValue(Definition.PackageIdentityArgument);
@@ -50,15 +50,18 @@ internal sealed class ToolExecuteCommand : CommandBase<ToolExecuteCommandDefinit
         _addSource = result.GetValue(Definition.AddSourceOption) ?? [];
         _verbosity = result.GetValue(Definition.VerbosityOption);
         _restoreActionConfig = Definition.RestoreOptions.ToRestoreActionConfig(result);
+        _toolPackageDownloader = toolPackageDownloader ?? ToolPackageFactory.CreateToolPackageStoresAndDownloader().downloader;
         _toolManifestFinder = toolManifestFinder ?? new ToolManifestFinder(new DirectoryPath(currentWorkingDirectory ?? Directory.GetCurrentDirectory()));
     }
 
     public override int Execute(CancellationToken cancellationToken) => ExecuteAsync(cancellationToken).GetAwaiter().GetResult();
 
-    internal int Execute(CancellationToken cancellationToken, Action<Utils.Command>? configureCommand)
-        => ExecuteAsync(cancellationToken, configureCommand).GetAwaiter().GetResult();
+    internal int Execute(CancellationToken cancellationToken, Action<Utils.Command>? configureCommand,
+        Func<Exception, int>? acquisitionFailureHandler = null)
+        => ExecuteAsync(cancellationToken, configureCommand, acquisitionFailureHandler).GetAwaiter().GetResult();
 
-    internal async Task<int> ExecuteAsync(CancellationToken cancellationToken, Action<Utils.Command>? configureCommand = null)
+    internal async Task<int> ExecuteAsync(CancellationToken cancellationToken, Action<Utils.Command>? configureCommand = null,
+        Func<Exception, int>? acquisitionFailureHandler = null)
     {
         var versionRange = VersionRangeUtilities.GetVersionRange(
             _packageToolIdentityArgument.VersionRange?.OriginalString,
@@ -123,6 +126,31 @@ internal sealed class ToolExecuteCommand : CommandBase<ToolExecuteCommandDefinit
             }
         }
 
+        IToolPackage toolPackage;
+        try
+        {
+            toolPackage = await AcquireToolAsync(packageId, versionRange, toolLocationActivity, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception error) when (acquisitionFailureHandler is not null && IsAcquisitionFailure(error))
+        {
+            toolLocationActivity?.Stop();
+            return acquisitionFailureHandler(error);
+        }
+
+        using var toolExecuteActivity = Activities.Source.StartActivity("execute-tool");
+        toolExecuteActivity?.SetTag("tool.package.id", packageId.ToString());
+        toolExecuteActivity?.SetTag("tool.package.version", toolPackage.Version.ToString());
+        toolExecuteActivity?.SetTag("tool.runner", toolPackage.Command.Runner);
+        var commandSpec = ToolCommandSpecCreator.CreateToolCommandSpec(toolPackage.Command.Name.Value, toolPackage.Command.Executable.Value, toolPackage.Command.Runner, _allowRollForward, _forwardArguments);
+        var command = CommandFactoryUsingResolver.Create(commandSpec);
+        configureCommand?.Invoke(command);
+        return command.Execute(cancellationToken).ExitCode;
+    }
+
+    private async Task<IToolPackage> AcquireToolAsync(
+        PackageId packageId, VersionRange? versionRange, System.Diagnostics.Activity? toolLocationActivity,
+        CancellationToken cancellationToken)
+    {
         var packageLocation = new PackageLocation(
                 nugetConfig: _configFile != null ? new(_configFile) : null,
                 sourceFeedOverrides: _sources,
@@ -203,15 +231,22 @@ internal sealed class ToolExecuteCommand : CommandBase<ToolExecuteCommandDefinit
                 restoreActionConfig: _restoreActionConfig);
         }
 
-        using var toolExecuteActivity = Activities.Source.StartActivity("execute-tool");
-        toolExecuteActivity?.SetTag("tool.package.id", packageId.ToString());
-        toolExecuteActivity?.SetTag("tool.package.version", toolPackage.Version.ToString());
-        toolExecuteActivity?.SetTag("tool.runner", toolPackage.Command.Runner);
-        var commandSpec = ToolCommandSpecCreator.CreateToolCommandSpec(toolPackage.Command.Name.Value, toolPackage.Command.Executable.Value, toolPackage.Command.Runner, _allowRollForward, _forwardArguments);
-        var command = CommandFactoryUsingResolver.Create(commandSpec);
-        configureCommand?.Invoke(command);
-        var result = command.Execute(cancellationToken);
-        return result.ExitCode;
+        return toolPackage;
+    }
+
+    private static bool IsAcquisitionFailure(Exception error)
+    {
+        bool acquisitionFailure = false;
+        for (Exception? current = error; current is not null; current = current.InnerException)
+        {
+            if (current is OperationCanceledException)
+            {
+                return false;
+            }
+            acquisitionFailure |= current is NuGetPackageInstallerException or ToolPackageException
+                or FatalProtocolException or HttpRequestException;
+        }
+        return acquisitionFailure;
     }
 
     internal static async Task<(NuGetVersion? version, PackageSource? source)> ProbeFeedsForBestVersionAsync(

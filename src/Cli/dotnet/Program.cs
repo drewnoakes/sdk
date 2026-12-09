@@ -185,7 +185,8 @@ public class Program
         string[] args,
         ParseResult parseResult,
         CancellationToken cancellationToken,
-        Action<Utils.Command>? configureCommand = null)
+        Action<Utils.Command>? configureCommand = null,
+        Func<Exception, int>? acquisitionFailureHandler = null)
     {
         string commandName = "dotnet-" + parseResult.GetValue(Parser.RootCommand.DotnetSubCommand);
         if (ToolCommandAliases.GetPackageId(parseResult.GetValue(Parser.RootCommand.DotnetSubCommand)) is not null)
@@ -210,7 +211,7 @@ public class Program
 
         if (resolvedCommandSpec is null && ToolCommandAliases.TryParseAsToolExecute(parseResult, args) is { } toolExecuteParseResult)
         {
-            return new ToolExecuteCommand(toolExecuteParseResult).Execute(cancellationToken, configureCommand);
+            return new ToolExecuteCommand(toolExecuteParseResult).Execute(cancellationToken, configureCommand, acquisitionFailureHandler);
         }
 
         var resolvedCommand = CommandFactoryUsingResolver.CreateOrThrow(commandName, resolvedCommandSpec);

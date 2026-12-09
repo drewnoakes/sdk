@@ -102,6 +102,11 @@
         <target state="new">Invalid value '{0}' for {1}. Use 'auto', 'on', or 'off'.</target>
         <note>{0} is the supplied value; {1} is an environment variable name. {Locked="auto"} {Locked="on"} {Locked="off"}</note>
       </trans-unit>
+      <trans-unit id="AgentModeToolAcquisitionFailed">
+        <source>Agent mode: could not acquire {0}; using the stock SDK (tool-acquisition-failed).{1}Cause: {2}{1}Configure a NuGet feed containing {0}, install the tool, or set {3}=off to use the stock SDK.</source>
+        <target state="new">Agent mode: could not acquire {0}; using the stock SDK (tool-acquisition-failed).{1}Cause: {2}{1}Configure a NuGet feed containing {0}, install the tool, or set {3}=off to use the stock SDK.</target>
+        <note>{0} is a package ID, {1} is a newline, {2} is the acquisition error, and {3} is an environment variable name. {Locked="tool-acquisition-failed"}</note>
+      </trans-unit>
       <trans-unit id="AllowPackageDowngradeOptionDescription">
         <source>Allow package downgrade when installing a .NET tool package.</source>
         <target state="translated">安裝 .NET 工具套件時允許套件降級。</target>

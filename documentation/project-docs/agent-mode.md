@@ -32,6 +32,12 @@ Arguments after the alias are forwarded to the tool, including runner arguments 
 `--`. Acquisition errors and tool exit codes are returned without retrying the command.
 These explicit aliases work independently of `DOTNET_AGENT_MODE`.
 
+For transparent Agent Mode routing, an acquisition failure instead prints the cause,
+the stable `tool-acquisition-failed` reason, and recovery guidance, then invokes the
+original built-in command. Its exit code is preserved. Cancellation and failures
+after a tool starts do not trigger this fallback, and invalid explicit tool paths
+remain errors. No process-global redirect state is used to carry the fallback.
+
 ### Components and invocation paths
 
 The SDK decides whether to redirect a build; the buildx client decides what needs
