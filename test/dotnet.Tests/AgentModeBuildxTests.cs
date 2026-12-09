@@ -458,6 +458,35 @@ public class AgentModeBuildxTests : SdkTest
         result.StdOut.Should().NotContain("Agent mode: using experimental buildx.");
     }
 
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void TestCommandsAcquireTestxWithoutChangingTheRunnerArguments(bool aot)
+    {
+        var asset = CreateToolFeed("Microsoft.DotNet.TestX", "dotnet-testx", aot.ToString());
+        File.WriteAllText(Path.Combine(asset.Path, "Tests.csproj"), "<Project />");
+
+        var result = new DotnetCommand(Log, "test", "Tests.csproj", "--filter", "Name=Test with spaces",
+            "--", "RunConfiguration.TestSessionTimeout=1000")
+            .WithWorkingDirectory(asset.Path)
+            .WithEnvironmentVariable("DOTNET_CLI_ENABLEAOT", aot.ToString())
+            .WithEnvironmentVariable("DOTNET_TEST_RUNNER", "VSTest")
+            .WithEnvironmentVariable("AI_AGENT", "github_copilot_app_agent")
+            .WithEnvironmentVariable(AgentModeBuildxDispatcher.ModeVariable, "auto")
+            .WithEnvironmentVariable(AgentModeBuildxDispatcher.BypassVariable, "")
+            .WithEnvironmentVariable(AgentModeBuildxDispatcher.TestxPathVariable, "")
+            .WithEnvironmentVariable("NUGET_PACKAGES", Path.Combine(asset.Path, "packages"))
+            .Execute();
+
+        result.ExitCode.Should().Be(37);
+        result.StdOut.Should().Contain("acquired-tool")
+            .And.Contain("bypass=1")
+            .And.Contain("sdk=" + SdkTestContext.Current.ToolsetUnderTest.SdkFolderUnderTest)
+            .And.Contain("--filter" + Environment.NewLine + "Name=Test with spaces")
+            .And.Contain("--" + Environment.NewLine + "RunConfiguration.TestSessionTimeout=1000")
+            .And.NotContain("--server");
+    }
+
     private TestAsset CreateToolFeed(string packageId, string commandName, string identifier)
     {
         const string projectName = "AgentToolProbe";

@@ -7,6 +7,7 @@ using System.Diagnostics;
 using Microsoft.DotNet.Cli.Extensions;
 using Microsoft.DotNet.Cli.Commands;
 using Microsoft.DotNet.Cli.Commands.Test;
+using Microsoft.DotNet.Cli.Commands.Tool.Execute;
 using Microsoft.DotNet.Cli.Telemetry;
 using Microsoft.DotNet.Cli.Utils;
 
@@ -16,6 +17,7 @@ internal static class AgentModeBuildxDispatcher
 {
     internal const string ModeVariable = "DOTNET_AGENT_MODE";
     internal const string BuildxPathVariable = "DOTNET_AGENT_BUILDX_PATH";
+    internal const string TestxPathVariable = "DOTNET_AGENT_TESTX_PATH";
     internal const string BypassVariable = "DOTNET_AGENT_DISPATCH_BYPASS";
 
     internal static void ReportFallback(ParseResult parseResult, string reason)
@@ -24,14 +26,12 @@ internal static class AgentModeBuildxDispatcher
         {
             return;
         }
-        bool detailed = CommandLoggingContext.IsVerbose || (parseResult.Errors.Count == 0 &&
-            parseResult.GetValue(Parser.RootCommand.BuildCommand.VerbosityOption) is
-                VerbosityOptions.detailed or VerbosityOptions.d or VerbosityOptions.diagnostic or VerbosityOptions.diag);
-        if (detailed || reason is not ("disabled" or "no-agent"))
+        if (IsDetailed(parseResult) || reason is not ("disabled" or "no-agent"))
         {
             // Keep query stdout machine-readable and avoid repeating notices in nested SDK builds.
             Reporter.Error.WriteLine(reason == "msbuild-property-override"
-                ? string.Format(CliCommandStrings.AgentModeBuildxPropertyOverride, reason)
+                ? string.Format(CliCommandStrings.AgentModeToolPropertyOverride,
+                    parseResult.CommandResult.Command is TestCommandDefinition ? "testx" : "buildx", reason)
                 : string.Format(CliCommandStrings.AgentModeBuildxStock, reason));
         }
     }
@@ -41,7 +41,7 @@ internal static class AgentModeBuildxDispatcher
     {
         exitCode = 0;
         reason = "not-build";
-        if (arguments is not ["build", ..])
+        if (arguments is not ["build" or "test", ..])
         {
             return false;
         }
@@ -53,7 +53,10 @@ internal static class AgentModeBuildxDispatcher
                 : "no-agent";
             return false;
         }
-        if (!TryGetBuildxArguments(parseResult, arguments, Environment.CurrentDirectory, out string[] buildxArguments, out reason))
+        bool test = arguments[0] == "test";
+        string toolName = test ? "testx" : "buildx";
+        if (!TryGetToolArguments(parseResult, arguments, Environment.CurrentDirectory, test,
+            out string[] toolArguments, out reason))
         {
             return false;
         }
@@ -66,18 +69,18 @@ internal static class AgentModeBuildxDispatcher
         }
 
         reason = "dispatch-error";
-        string? buildxPath = Environment.GetEnvironmentVariable(BuildxPathVariable);
-        if (string.IsNullOrWhiteSpace(buildxPath))
+        string? toolPath = Environment.GetEnvironmentVariable(test ? TestxPathVariable : BuildxPathVariable);
+        if (string.IsNullOrWhiteSpace(toolPath))
         {
-            string[] toolArguments = ["buildx", .. buildxArguments];
-            exitCode = Program.ExecuteExternalCommand(toolArguments, Parser.Parse(toolArguments), cancellationToken, command =>
+            string[] aliasArguments = [toolName, .. toolArguments];
+            exitCode = Program.ExecuteExternalCommand(aliasArguments, Parser.Parse(aliasArguments), cancellationToken, command =>
             {
                 ConfigureCommand(command);
-                ReportActivation(parseResult, command.StartInfo);
+                ReportActivation(parseResult, command.StartInfo, toolName);
             }, error =>
             {
                 Reporter.Error.WriteLine(string.Format(CliCommandStrings.AgentModeToolAcquisitionFailed,
-                    "Microsoft.DotNet.BuildX", Environment.NewLine, error.Message.Split('\n', 2)[0].Trim(), ModeVariable));
+                    ToolCommandAliases.GetPackageId(toolName), Environment.NewLine, error.Message.Split('\n', 2)[0].Trim(), ModeVariable));
                 return Parser.InvokeAsync(parseResult, cancellationToken).GetAwaiter().GetResult();
             });
             reason = "supported";
@@ -85,30 +88,35 @@ internal static class AgentModeBuildxDispatcher
         }
 
         ProcessStartInfo startInfo = CreateStartInfo(
-            buildxPath,
-            buildxArguments,
+            toolPath,
+            toolArguments,
             new Muxer().MuxerPath,
-            SdkPaths.SdkDirectory);
+            SdkPaths.SdkDirectory,
+            toolName);
 
-        ReportActivation(parseResult, startInfo);
+        ReportActivation(parseResult, startInfo, toolName);
         reason = "supported";
         using Process process = new() { StartInfo = startInfo };
         exitCode = new Utils.Command(process).Execute(cancellationToken).ExitCode;
         return true;
     }
 
-    private static void ReportActivation(ParseResult parseResult, ProcessStartInfo startInfo)
+    private static bool IsDetailed(ParseResult parseResult)
+        => CommandLoggingContext.IsVerbose || (parseResult.Errors.Count == 0 &&
+            (parseResult.CommandResult.Command is TestCommandDefinition test
+                ? parseResult.GetValue(test.VerbosityOption)
+                : parseResult.GetValue(Parser.RootCommand.BuildCommand.VerbosityOption)) is
+                    VerbosityOptions.detailed or VerbosityOptions.d or VerbosityOptions.diagnostic or VerbosityOptions.diag);
+
+    private static void ReportActivation(ParseResult parseResult, ProcessStartInfo startInfo, string toolName)
     {
-        Reporter.Output.WriteLine(CliCommandStrings.AgentModeBuildxActivated);
-        if (CommandLoggingContext.IsVerbose ||
-            parseResult.GetValue(Parser.RootCommand.BuildCommand.VerbosityOption) is
-                VerbosityOptions.detailed or VerbosityOptions.d or VerbosityOptions.diagnostic or VerbosityOptions.diag)
+        Reporter.Output.WriteLine(string.Format(CliCommandStrings.AgentModeToolActivated, toolName));
+        if (IsDetailed(parseResult))
         {
             string commandLine = startInfo.ArgumentList.Count > 0
                 ? ArgumentEscaper.EscapeAndConcatenateArgArrayForProcessStart([startInfo.FileName, .. startInfo.ArgumentList])
                 : ArgumentEscaper.EscapeAndConcatenateArgArrayForProcessStart([startInfo.FileName]) + " " + startInfo.Arguments;
-            Reporter.Error.WriteLine(string.Format(CliCommandStrings.AgentModeBuildxCommand,
-                commandLine));
+            Reporter.Error.WriteLine(string.Format(CliCommandStrings.AgentModeToolCommand, toolName, commandLine));
         }
     }
 
@@ -140,9 +148,10 @@ internal static class AgentModeBuildxDispatcher
         throw new GracefulException(string.Format(CliCommandStrings.AgentModeInvalidMode, mode, ModeVariable));
     }
 
-    private static bool IsBuildInvocation(ParseResult parseResult, string[]? arguments)
-        => arguments is { Length: > 0 } && arguments[0] == "build"
-            && parseResult.CommandResult.Command == Parser.RootCommand.BuildCommand
+    private static bool IsToolInvocation(ParseResult parseResult, string[]? arguments, bool test)
+        => arguments is { Length: > 0 } && arguments[0] == (test ? "test" : "build")
+            && (test ? parseResult.CommandResult.Command is TestCommandDefinition
+                : parseResult.CommandResult.Command == Parser.RootCommand.BuildCommand)
             && parseResult.Errors.Count == 0
             && parseResult.Action is not InvocableOptionAction { Terminating: true }
             && !parseResult.Tokens.Any(token => token.Type == TokenType.Directive);
@@ -153,11 +162,25 @@ internal static class AgentModeBuildxDispatcher
 
     internal static bool TryGetBuildxArguments(
         ParseResult parseResult, string[]? arguments, string workingDirectory, out string[] buildxArguments, out string reason)
+        => TryGetToolArguments(parseResult, arguments, workingDirectory, test: false, out buildxArguments, out reason);
+
+    internal static bool TryGetTestxArguments(
+        ParseResult parseResult, string[]? arguments, string workingDirectory, out string[] testxArguments, out string reason)
+        => TryGetToolArguments(parseResult, arguments, workingDirectory, test: true, out testxArguments, out reason);
+
+    private static bool TryGetToolArguments(
+        ParseResult parseResult, string[]? arguments, string workingDirectory, bool test,
+        out string[] toolArguments, out string reason)
     {
-        buildxArguments = [];
+        toolArguments = [];
         reason = parseResult.Errors.Count > 0 ? "parse-error" : "non-execution";
-        if (!IsBuildInvocation(parseResult, arguments))
+        if (!IsToolInvocation(parseResult, arguments, test))
         {
+            return false;
+        }
+        if (test && parseResult.CommandResult.Command is not TestCommandDefinition.VSTest)
+        {
+            reason = "unsupported-test-runner";
             return false;
         }
 
@@ -168,6 +191,11 @@ internal static class AgentModeBuildxDispatcher
         for (int i = 1; i < arguments!.Length; i++)
         {
             string argument = arguments[i];
+            if (test && argument == "--")
+            {
+                options.AddRange(arguments[i..]);
+                break;
+            }
             if (argument.StartsWith('@'))
             {
                 reason = "response-file";
@@ -196,6 +224,25 @@ internal static class AgentModeBuildxDispatcher
             string name = spelling.TrimStart('-', '/').ToLowerInvariant();
             string? value = separator < 0 ? null : argument[(separator + 1)..];
             reason = "unsupported-option:" + name;
+            if (test && GetTestOptionArity(spelling) is int arity)
+            {
+                if (arity == 0 && value is not null) { return false; }
+                options.Add(argument);
+                if (arity == 1)
+                {
+                    if (value is null && ++i < arguments.Length)
+                    {
+                        value = arguments[i];
+                        options.Add(value);
+                    }
+                    if (string.IsNullOrEmpty(value))
+                    {
+                        reason = "missing-option-value:" + name;
+                        return false;
+                    }
+                }
+                continue;
+            }
             bool cliOption = spelling is "-c" or "--configuration" or "-f" or "--framework"
                 or "-o" or "--output" or "--artifacts-path" or "--no-restore" or "--no-incremental" or "--no-logo";
             bool msbuildOption = spelling.ToLowerInvariant() is "-p" or "--p" or "/p" or "-property" or "--property"
@@ -233,6 +280,8 @@ internal static class AgentModeBuildxDispatcher
                         return false;
                     }
                     break;
+                case "no-incremental" when test:
+                    return false;
                 case "no-restore" or "no-incremental":
                     if (value is not null) { return false; }
                     options.Add("--" + name);
@@ -261,13 +310,23 @@ internal static class AgentModeBuildxDispatcher
             return false;
         }
 
-        buildxArguments = [target, "--server", .. options];
+        toolArguments = test ? [target, .. options] : [target, "--server", .. options];
         reason = "supported";
         return true;
     }
 
+    private static int? GetTestOptionArity(string spelling) => spelling switch
+    {
+        "--no-build" or "--list-tests" or "-t" or "--blame" or "--blame-crash"
+            or "--blame-crash-collect-always" or "--blame-hang" => 0,
+        "--filter" or "--logger" or "-l" or "--results-directory" or "--collect"
+            or "--settings" or "-s" or "--diag" or "-d" or "--test-adapter-path"
+            or "--blame-crash-dump-type" or "--blame-hang-dump-type" or "--blame-hang-timeout" => 1,
+        _ => null,
+    };
+
     internal static ProcessStartInfo CreateStartInfo(
-        string? buildxPath, string[] arguments, string dotnetHostPath, string sdkDirectory)
+        string? buildxPath, string[] arguments, string dotnetHostPath, string sdkDirectory, string toolName = "buildx")
     {
         if (string.IsNullOrWhiteSpace(buildxPath) || !Path.IsPathFullyQualified(buildxPath) ||
             !File.Exists(buildxPath) ||
@@ -276,7 +335,8 @@ internal static class AgentModeBuildxDispatcher
             Path.GetFullPath(buildxPath).Equals(Path.Combine(sdkDirectory, "dotnet.dll"),
                 OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
         {
-            throw new GracefulException(string.Format(CliCommandStrings.AgentModeBuildxInvalidPath, BuildxPathVariable));
+            throw new GracefulException(string.Format(CliCommandStrings.AgentModeToolInvalidPath,
+                toolName == "testx" ? TestxPathVariable : BuildxPathVariable, toolName));
         }
 
         bool managed = Path.GetExtension(buildxPath).Equals(".dll", StringComparison.OrdinalIgnoreCase);

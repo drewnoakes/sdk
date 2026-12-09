@@ -72,26 +72,6 @@
         <target state="translated">Paket grubu oluşturulmuş araçlardaki ek komutlar:</target>
         <note />
       </trans-unit>
-      <trans-unit id="AgentModeBuildxActivated">
-        <source>Agent mode: using experimental buildx.</source>
-        <target state="new">Agent mode: using experimental buildx.</target>
-        <note>{Locked="buildx"}</note>
-      </trans-unit>
-      <trans-unit id="AgentModeBuildxCommand">
-        <source>Agent mode buildx command: {0}</source>
-        <target state="new">Agent mode buildx command: {0}</target>
-        <note>{0} is the command line, shown only at detailed/diagnostic verbosity. {Locked="buildx"}</note>
-      </trans-unit>
-      <trans-unit id="AgentModeBuildxInvalidPath">
-        <source>Set {0} to the absolute path of the trusted buildx executable or managed assembly installed for this prototype.</source>
-        <target state="new">Set {0} to the absolute path of the trusted buildx executable or managed assembly installed for this prototype.</target>
-        <note>{0} is an environment variable name. {Locked="buildx"}</note>
-      </trans-unit>
-      <trans-unit id="AgentModeBuildxPropertyOverride">
-        <source>Agent mode: buildx skipped due to MSBuild property override; using the stock SDK ({0}).</source>
-        <target state="new">Agent mode: buildx skipped due to MSBuild property override; using the stock SDK ({0}).</target>
-        <note>{0} is a stable diagnostic reason code, not a translated message. {Locked="buildx"} {Locked="MSBuild"}</note>
-      </trans-unit>
       <trans-unit id="AgentModeBuildxStock">
         <source>Agent mode: using the stock SDK ({0}).</source>
         <target state="new">Agent mode: using the stock SDK ({0}).</target>
@@ -106,6 +86,26 @@
         <source>Agent mode: could not acquire {0}; using the stock SDK (tool-acquisition-failed).{1}Cause: {2}{1}Configure a NuGet feed containing {0}, install the tool, or set {3}=off to use the stock SDK.</source>
         <target state="new">Agent mode: could not acquire {0}; using the stock SDK (tool-acquisition-failed).{1}Cause: {2}{1}Configure a NuGet feed containing {0}, install the tool, or set {3}=off to use the stock SDK.</target>
         <note>{0} is a package ID, {1} is a newline, {2} is the acquisition error, and {3} is an environment variable name. {Locked="tool-acquisition-failed"}</note>
+      </trans-unit>
+      <trans-unit id="AgentModeToolActivated">
+        <source>Agent mode: using experimental {0}.</source>
+        <target state="new">Agent mode: using experimental {0}.</target>
+        <note>{0} is the tool name, buildx or testx.</note>
+      </trans-unit>
+      <trans-unit id="AgentModeToolCommand">
+        <source>Agent mode {0} command: {1}</source>
+        <target state="new">Agent mode {0} command: {1}</target>
+        <note>{0} is the tool name. {1} is the command line, shown only at detailed/diagnostic verbosity.</note>
+      </trans-unit>
+      <trans-unit id="AgentModeToolInvalidPath">
+        <source>Set {0} to the absolute path of the trusted {1} executable or managed assembly installed for this prototype.</source>
+        <target state="new">Set {0} to the absolute path of the trusted {1} executable or managed assembly installed for this prototype.</target>
+        <note>{0} is an environment variable name. {1} is the tool name, buildx or testx.</note>
+      </trans-unit>
+      <trans-unit id="AgentModeToolPropertyOverride">
+        <source>Agent mode: {0} skipped due to MSBuild property override; using the stock SDK ({1}).</source>
+        <target state="new">Agent mode: {0} skipped due to MSBuild property override; using the stock SDK ({1}).</target>
+        <note>{0} is the tool name. {1} is a stable diagnostic reason code, not a translated message. {Locked="MSBuild"}</note>
       </trans-unit>
       <trans-unit id="AllowPackageDowngradeOptionDescription">
         <source>Allow package downgrade when installing a .NET tool package.</source>

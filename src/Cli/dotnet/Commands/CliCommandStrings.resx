@@ -156,29 +156,29 @@
   <data name="AdManifestUpdated" xml:space="preserve">
     <value>Updated advertising manifest {0}.</value>
   </data>
-  <data name="AgentModeBuildxActivated" xml:space="preserve">
-    <value>Agent mode: using experimental buildx.</value>
-    <comment>{Locked="buildx"}</comment>
+  <data name="AgentModeToolActivated" xml:space="preserve">
+    <value>Agent mode: using experimental {0}.</value>
+    <comment>{0} is the tool name, buildx or testx.</comment>
   </data>
   <data name="AgentModeToolAcquisitionFailed" xml:space="preserve">
     <value>Agent mode: could not acquire {0}; using the stock SDK (tool-acquisition-failed).{1}Cause: {2}{1}Configure a NuGet feed containing {0}, install the tool, or set {3}=off to use the stock SDK.</value>
     <comment>{0} is a package ID, {1} is a newline, {2} is the acquisition error, and {3} is an environment variable name. {Locked="tool-acquisition-failed"}</comment>
   </data>
-  <data name="AgentModeBuildxInvalidPath" xml:space="preserve">
-    <value>Set {0} to the absolute path of the trusted buildx executable or managed assembly installed for this prototype.</value>
-    <comment>{0} is an environment variable name. {Locked="buildx"}</comment>
+  <data name="AgentModeToolInvalidPath" xml:space="preserve">
+    <value>Set {0} to the absolute path of the trusted {1} executable or managed assembly installed for this prototype.</value>
+    <comment>{0} is an environment variable name. {1} is the tool name, buildx or testx.</comment>
   </data>
-  <data name="AgentModeBuildxCommand" xml:space="preserve">
-    <value>Agent mode buildx command: {0}</value>
-    <comment>{0} is the command line, shown only at detailed/diagnostic verbosity. {Locked="buildx"}</comment>
+  <data name="AgentModeToolCommand" xml:space="preserve">
+    <value>Agent mode {0} command: {1}</value>
+    <comment>{0} is the tool name. {1} is the command line, shown only at detailed/diagnostic verbosity.</comment>
   </data>
   <data name="AgentModeBuildxStock" xml:space="preserve">
     <value>Agent mode: using the stock SDK ({0}).</value>
     <comment>{0} is a stable diagnostic reason code, not a translated message.</comment>
   </data>
-  <data name="AgentModeBuildxPropertyOverride" xml:space="preserve">
-    <value>Agent mode: buildx skipped due to MSBuild property override; using the stock SDK ({0}).</value>
-    <comment>{0} is a stable diagnostic reason code, not a translated message. {Locked="buildx"} {Locked="MSBuild"}</comment>
+  <data name="AgentModeToolPropertyOverride" xml:space="preserve">
+    <value>Agent mode: {0} skipped due to MSBuild property override; using the stock SDK ({1}).</value>
+    <comment>{0} is the tool name. {1} is a stable diagnostic reason code, not a translated message. {Locked="MSBuild"}</comment>
   </data>
   <data name="AgentModeInvalidMode" xml:space="preserve">
     <value>Invalid value '{0}' for {1}. Use 'auto', 'on', or 'off'.</value>

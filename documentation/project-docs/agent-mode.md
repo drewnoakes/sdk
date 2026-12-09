@@ -332,6 +332,7 @@ Running SDK-side Agent Mode dispatch directly in the native CLI is
 | Process-scoped setting | Effect |
 | --- | --- |
 | `DOTNET_AGENT_BUILDX_PATH` | Optional absolute trusted installed shim or managed assembly. Overrides installed-tool/PATH resolution and on-demand `dnx` acquisition. Invalid explicit paths are errors. |
+| `DOTNET_AGENT_TESTX_PATH` | Equivalent optional override for the TestX tool used by eligible VSTest invocations. |
 | `DOTNET_AGENT_MODE` unset / `auto` | Route eligible builds when the [existing telemetry detector](../../src/Cli/dotnet/Telemetry/LLMEnvironmentDetectorForTelemetry.cs) detects an agent, acquiring the tool if needed. Telemetry upload need not be enabled. |
 | `DOTNET_AGENT_MODE=on` | Explicit local opt-in, even without a detected agent. Boolean `true` / `1` also work. |
 | `DOTNET_AGENT_MODE=off` | Stock SDK behavior. Boolean `false` / `0` also work. |
@@ -387,6 +388,22 @@ Standard SDK process/reaper infrastructure preserves streams, working directory,
 interruption handling, and the child exit code. A failed accelerator build is **not**
 retried through another engine. Resident-server correctness and broader project/custom
 target compatibility remain properties of the experimental package.
+
+### TestX routing
+
+Eligible ordinary `dotnet test` invocations use TestX with the same Agent Mode policy,
+installed-tool/acquisition path, selected SDK/host context, recursion bypass, and
+acquisition-only stock fallback as builds. The original VSTest runner selection is
+retained; the SDK does not switch a Microsoft.Testing.Platform invocation to VSTest.
+MTP remains stock with `unsupported-test-runner` until separately qualified.
+
+The guarded TestX path supports unambiguous project/solution discovery, the qualified
+configuration/framework/verbosity/no-restore/logo options, and VSTest filters,
+loggers, settings, result paths, collectors, blame options, and runner arguments after
+`--`. Built assemblies, file-based apps, unknown options, environment overrides,
+runtime/device selection, custom build properties/targets/loggers, output/artifacts
+overrides, and disabling build servers remain stock before tool acquisition or launch.
+Explicit `dotnet testx` still exposes the tool's complete interface.
 
 ### Evaluation setup and routing diagnostics
 
