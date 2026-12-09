@@ -8,6 +8,7 @@ using Microsoft.DotNet.Cli.Utils;
 using System.CommandLine.Parsing;
 using Microsoft.DotNet.Cli.CommandFactory;
 using Microsoft.DotNet.Cli.CommandFactory.CommandResolution;
+using Microsoft.DotNet.Cli.Commands.Tool.Execute;
 using Microsoft.DotNet.Cli.Telemetry;
 using Microsoft.DotNet.Cli.Utils.Extensions;
 using Microsoft.DotNet.ProjectTools;
@@ -200,6 +201,11 @@ public class Program
         if (resolvedCommandSpec is null && TryRunFileBasedApp(parseResult) is { } fileBasedAppExitCode)
         {
             return fileBasedAppExitCode;
+        }
+
+        if (resolvedCommandSpec is null && ToolCommandAliases.TryParseAsToolExecute(parseResult, args) is { } toolExecuteParseResult)
+        {
+            return CommandInvocation.ExecuteInternalCommand(toolExecuteParseResult);
         }
 
         var resolvedCommand = CommandFactoryUsingResolver.CreateOrThrow(commandName, resolvedCommandSpec);

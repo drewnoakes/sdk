@@ -13,11 +13,22 @@ diagnostics, failure behavior, and an explicit opt-out.
 Ordinary `dotnet build` can use the experimental buildx engine inside an agent session.
 This prototype explicitly provisions the internal `Microsoft.DotNet.BuildX` package,
 invoked as `dotnet-buildx` (or `dotnet buildx`). There is no automatic acquisition
-or update service yet. A future public design may acquire and service buildx
+for transparent builds or update service yet. A future public design may acquire and service buildx
 independently of SDK releases, using a tool such as `dnx`; this remains undecided.
 
 The SDK source baseline for this prototype is `c70b3856e7948678daa3950ec5517759754bf47c`.
 Compare the prototype delta against that baseline, not an older fork's `origin/main`.
+
+### Explicit tool aliases
+
+`dotnet buildx` and `dotnet testx` first use normal installed-tool and PATH command
+resolution. If no command resolves, the SDK invokes the shared `dnx` handler in-process
+to acquire and run `Microsoft.DotNet.BuildX` or `Microsoft.DotNet.TestX`, allowing
+prerelease versions. Package sources, authentication, and source mapping come from the
+normal `NuGet.Config` hierarchy; the aliases do not select a feed or pin a version.
+Arguments after the alias are forwarded to the tool, including runner arguments after
+`--`. Acquisition errors and tool exit codes are returned without retrying the command.
+These explicit aliases work independently of `DOTNET_AGENT_MODE`.
 
 ### Components and invocation paths
 
