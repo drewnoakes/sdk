@@ -100,6 +100,9 @@ Run the following command from the root of the repository to run all the .NET Co
 
 The `dotnet` executable in the artifacts directory can be run directly.
 
+For Agent Mode and its first local toolchain integration, see
+[the Agent Mode overview and buildx prototype guide](agent-mode.md).
+
 However, it's easier to configure a test environment to run the built `dotnet`. This test environment is managed by dogfood.
 The dogfood script starts a new Powershell with the environment configured to redirect SDK resolution to your build.
 

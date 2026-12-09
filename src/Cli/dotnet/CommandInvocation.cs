@@ -24,13 +24,24 @@ internal static class CommandInvocation
     ///  converted to an exit code, except that under NativeAOT a <see cref="CommandNotAvailableInAotException"/>
     ///  is allowed to propagate so the bridge can fall back to hosting the managed CLI.
     /// </summary>
-    internal static int ExecuteInternalCommand(ParseResult parseResult)
+    internal static int ExecuteInternalCommand(ParseResult parseResult, string[]? arguments = null)
     {
         Debug.Assert(parseResult.CanBeInvoked());
-        int exitCode;
+        int exitCode = 1;
         using var _ = Activities.Source.StartActivity("invocation");
         try
         {
+#if !CLI_AOT
+            // The native CLI currently falls back here for build, so Agent Mode still works.
+            // TODO: Link the shared dispatcher into AOT, extract AOT-safe target discovery, and forward
+            // original arguments plus host/SDK context so eligible builds dispatch before managed fallback.
+            // See documentation/project-docs/agent-mode.md#nativeaot-sdk-side-agent-mode-dispatch.
+            if (AgentModeBuildxDispatcher.TryExecute(parseResult, arguments, out exitCode, out string reason))
+            {
+                return exitCode;
+            }
+            AgentModeBuildxDispatcher.ReportFallback(parseResult, reason);
+#endif
             exitCode = Parser.Invoke(parseResult);
             if (parseResult.Errors.Any())
             {
