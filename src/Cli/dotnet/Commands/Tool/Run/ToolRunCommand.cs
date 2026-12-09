@@ -36,7 +36,8 @@ internal sealed class ToolRunCommand : CommandBase<ToolRunCommandDefinition>
         string? toolCommandName,
         IEnumerable<string>? argumentsToForward,
         bool allowRollForward,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Action<Utils.Command>? configureCommand = null)
     {
         using var _ = Activities.Source.StartActivity("execute-local-tool");
         CommandSpec? commandSpec = commandResolver.ResolveStrict(new CommandResolverArguments()
@@ -51,7 +52,9 @@ internal sealed class ToolRunCommand : CommandBase<ToolRunCommandDefinition>
             throw new GracefulException([string.Format(CliCommandStrings.CannotFindCommandName, toolCommandName)], isUserError: false);
         }
 
-        var result = CommandFactoryUsingResolver.Create(commandSpec).Execute(cancellationToken);
+        var command = CommandFactoryUsingResolver.Create(commandSpec);
+        configureCommand?.Invoke(command);
+        var result = command.Execute(cancellationToken);
         return result.ExitCode;
     }
 }

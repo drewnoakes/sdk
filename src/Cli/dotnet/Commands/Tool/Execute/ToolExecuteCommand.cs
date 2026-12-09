@@ -55,7 +55,10 @@ internal sealed class ToolExecuteCommand : CommandBase<ToolExecuteCommandDefinit
 
     public override int Execute(CancellationToken cancellationToken) => ExecuteAsync(cancellationToken).GetAwaiter().GetResult();
 
-    internal async Task<int> ExecuteAsync(CancellationToken cancellationToken)
+    internal int Execute(CancellationToken cancellationToken, Action<Utils.Command>? configureCommand)
+        => ExecuteAsync(cancellationToken, configureCommand).GetAwaiter().GetResult();
+
+    internal async Task<int> ExecuteAsync(CancellationToken cancellationToken, Action<Utils.Command>? configureCommand = null)
     {
         var versionRange = VersionRangeUtilities.GetVersionRange(
             _packageToolIdentityArgument.VersionRange?.OriginalString,
@@ -115,7 +118,8 @@ internal sealed class ToolExecuteCommand : CommandBase<ToolExecuteCommandDefinit
                     toolManifestPackage.CommandNames.Single().Value,
                     _forwardArguments,
                     _allowRollForward,
-                    cancellationToken);
+                    cancellationToken,
+                    configureCommand);
             }
         }
 
@@ -205,6 +209,7 @@ internal sealed class ToolExecuteCommand : CommandBase<ToolExecuteCommandDefinit
         toolExecuteActivity?.SetTag("tool.runner", toolPackage.Command.Runner);
         var commandSpec = ToolCommandSpecCreator.CreateToolCommandSpec(toolPackage.Command.Name.Value, toolPackage.Command.Executable.Value, toolPackage.Command.Runner, _allowRollForward, _forwardArguments);
         var command = CommandFactoryUsingResolver.Create(commandSpec);
+        configureCommand?.Invoke(command);
         var result = command.Execute(cancellationToken);
         return result.ExitCode;
     }

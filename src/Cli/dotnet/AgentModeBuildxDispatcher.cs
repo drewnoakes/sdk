@@ -27,7 +27,7 @@ internal static class AgentModeBuildxDispatcher
         bool detailed = CommandLoggingContext.IsVerbose || (parseResult.Errors.Count == 0 &&
             parseResult.GetValue(Parser.RootCommand.BuildCommand.VerbosityOption) is
                 VerbosityOptions.detailed or VerbosityOptions.d or VerbosityOptions.diagnostic or VerbosityOptions.diag);
-        if (detailed || reason is not ("disabled" or "unprovisioned" or "no-agent"))
+        if (detailed || reason is not ("disabled" or "no-agent"))
         {
             // Keep query stdout machine-readable and avoid repeating notices in nested SDK builds.
             Reporter.Error.WriteLine(reason == "msbuild-property-override"
@@ -50,7 +50,7 @@ internal static class AgentModeBuildxDispatcher
         {
             reason = Environment.GetEnvironmentVariable(BypassVariable) == "1" ? "recursive-bypass"
                 : Environment.GetEnvironmentVariable(ModeVariable)?.ToLowerInvariant() is "off" or "false" or "0" ? "disabled"
-                : string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(BuildxPathVariable)) ? "unprovisioned" : "no-agent";
+                : "no-agent";
             return false;
         }
         if (!TryGetBuildxArguments(parseResult, arguments, Environment.CurrentDirectory, out string[] buildxArguments, out reason))
@@ -66,24 +66,45 @@ internal static class AgentModeBuildxDispatcher
         }
 
         reason = "dispatch-error";
+        string? buildxPath = Environment.GetEnvironmentVariable(BuildxPathVariable);
+        if (string.IsNullOrWhiteSpace(buildxPath))
+        {
+            string[] toolArguments = ["buildx", .. buildxArguments];
+            exitCode = Program.ExecuteExternalCommand(toolArguments, Parser.Parse(toolArguments), cancellationToken, command =>
+            {
+                ConfigureCommand(command);
+                ReportActivation(parseResult, command.StartInfo);
+            });
+            reason = "supported";
+            return true;
+        }
+
         ProcessStartInfo startInfo = CreateStartInfo(
-            Environment.GetEnvironmentVariable(BuildxPathVariable),
+            buildxPath,
             buildxArguments,
             new Muxer().MuxerPath,
             SdkPaths.SdkDirectory);
 
+        ReportActivation(parseResult, startInfo);
+        reason = "supported";
+        using Process process = new() { StartInfo = startInfo };
+        exitCode = new Utils.Command(process).Execute(cancellationToken).ExitCode;
+        return true;
+    }
+
+    private static void ReportActivation(ParseResult parseResult, ProcessStartInfo startInfo)
+    {
         Reporter.Output.WriteLine(CliCommandStrings.AgentModeBuildxActivated);
         if (CommandLoggingContext.IsVerbose ||
             parseResult.GetValue(Parser.RootCommand.BuildCommand.VerbosityOption) is
                 VerbosityOptions.detailed or VerbosityOptions.d or VerbosityOptions.diagnostic or VerbosityOptions.diag)
         {
+            string commandLine = startInfo.ArgumentList.Count > 0
+                ? ArgumentEscaper.EscapeAndConcatenateArgArrayForProcessStart([startInfo.FileName, .. startInfo.ArgumentList])
+                : ArgumentEscaper.EscapeAndConcatenateArgArrayForProcessStart([startInfo.FileName]) + " " + startInfo.Arguments;
             Reporter.Error.WriteLine(string.Format(CliCommandStrings.AgentModeBuildxCommand,
-                ArgumentEscaper.EscapeAndConcatenateArgArrayForProcessStart([startInfo.FileName, .. startInfo.ArgumentList])));
+                commandLine));
         }
-        reason = "supported";
-        using Process process = new() { StartInfo = startInfo };
-        exitCode = new Utils.Command(process).Execute(cancellationToken).ExitCode;
-        return true;
     }
 
     internal static bool IsEnabled(Func<string, string?> getEnvironmentVariable, ILLMEnvironmentDetector detector)
@@ -96,7 +117,7 @@ internal static class AgentModeBuildxDispatcher
         string? mode = getEnvironmentVariable(ModeVariable);
         if (string.IsNullOrEmpty(mode) || mode.Equals("auto", StringComparison.OrdinalIgnoreCase))
         {
-            return !string.IsNullOrWhiteSpace(getEnvironmentVariable(BuildxPathVariable)) && detector.IsLLMEnvironment();
+            return detector.IsLLMEnvironment();
         }
 
         if (mode.Equals("off", StringComparison.OrdinalIgnoreCase) ||
@@ -268,6 +289,16 @@ internal static class AgentModeBuildxDispatcher
             startInfo.ArgumentList.Add(argument);
         }
 
+        ConfigureStartInfo(startInfo, dotnetHostPath, sdkDirectory);
+        return startInfo;
+    }
+
+    internal static void ConfigureCommand(Utils.Command command)
+        => ConfigureStartInfo(command.StartInfo, new Muxer().MuxerPath, SdkPaths.SdkDirectory);
+
+    private static void ConfigureStartInfo(ProcessStartInfo startInfo, string dotnetHostPath, string sdkDirectory)
+    {
+        startInfo.WorkingDirectory = Environment.CurrentDirectory;
         string dotnetRoot = Path.GetDirectoryName(dotnetHostPath)!;
         startInfo.Environment[BypassVariable] = "1";
         startInfo.Environment["BUILDX_SDK_PATH"] = sdkDirectory;
@@ -281,6 +312,5 @@ internal static class AgentModeBuildxDispatcher
         }
         startInfo.Environment["DOTNET_ROOT"] = dotnetRoot;
         startInfo.Environment["DOTNET_ROLL_FORWARD_TO_PRERELEASE"] = "1";
-        return startInfo;
     }
 }

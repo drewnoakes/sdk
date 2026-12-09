@@ -184,9 +184,14 @@ public class Program
     internal static int ExecuteExternalCommand(
         string[] args,
         ParseResult parseResult,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Action<Utils.Command>? configureCommand = null)
     {
         string commandName = "dotnet-" + parseResult.GetValue(Parser.RootCommand.DotnetSubCommand);
+        if (ToolCommandAliases.GetPackageId(parseResult.GetValue(Parser.RootCommand.DotnetSubCommand)) is not null)
+        {
+            configureCommand ??= AgentModeBuildxDispatcher.ConfigureCommand;
+        }
         CommandSpec? resolvedCommandSpec = null;
         using (var lookupActivity = Activities.Source.StartActivity("lookup-external-command"))
         {
@@ -205,10 +210,11 @@ public class Program
 
         if (resolvedCommandSpec is null && ToolCommandAliases.TryParseAsToolExecute(parseResult, args) is { } toolExecuteParseResult)
         {
-            return CommandInvocation.ExecuteInternalCommand(toolExecuteParseResult);
+            return new ToolExecuteCommand(toolExecuteParseResult).Execute(cancellationToken, configureCommand);
         }
 
         var resolvedCommand = CommandFactoryUsingResolver.CreateOrThrow(commandName, resolvedCommandSpec);
+        configureCommand?.Invoke(resolvedCommand);
         using var __ = Activities.Source.StartActivity("execute-extensible-command");
         return resolvedCommand.Execute(cancellationToken).ExitCode;
     }

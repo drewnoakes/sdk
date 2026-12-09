@@ -13,7 +13,7 @@ public class AgentModeBuildxTests : SdkTest
     [DataRow(null, true, true, true)]
     [DataRow("auto", true, true, true)]
     [DataRow(null, false, true, false)]
-    [DataRow("auto", true, false, false)]
+    [DataRow("auto", true, false, true)]
     [DataRow("off", true, true, false)]
     [DataRow("FALSE", true, true, false)]
     [DataRow("0", true, true, false)]
@@ -381,5 +381,76 @@ public class AgentModeBuildxTests : SdkTest
         {
             result.StdErr.Should().Contain("buildx skipped due to MSBuild property override");
         }
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void AgentBuildsAcquireTheToolAndPreserveItsContextAndFailure(bool aot)
+    {
+        var asset = CreateToolFeed("Microsoft.DotNet.BuildX", "dotnet-buildx", aot.ToString());
+        File.WriteAllText(Path.Combine(asset.Path, "App.csproj"), "<Project />");
+
+        var result = new DotnetCommand(Log, "build", "App.csproj", "-c", "Release with spaces")
+            .WithWorkingDirectory(asset.Path)
+            .WithEnvironmentVariable("DOTNET_CLI_ENABLEAOT", aot.ToString())
+            .WithEnvironmentVariable("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
+            .WithEnvironmentVariable("AI_AGENT", "github_copilot_app_agent")
+            .WithEnvironmentVariable(AgentModeBuildxDispatcher.ModeVariable, "")
+            .WithEnvironmentVariable(AgentModeBuildxDispatcher.BypassVariable, "")
+            .WithEnvironmentVariable(AgentModeBuildxDispatcher.BuildxPathVariable, "")
+            .WithEnvironmentVariable("NUGET_PACKAGES", Path.Combine(asset.Path, "packages"))
+            .Execute();
+
+        result.ExitCode.Should().Be(37);
+        result.StdOut.Should().Contain("acquired-tool")
+            .And.Contain("bypass=1")
+            .And.Contain("sdk=" + SdkTestContext.Current.ToolsetUnderTest.SdkFolderUnderTest)
+            .And.Contain("host=" + SdkTestContext.Current.ToolsetUnderTest.DotNetHostPath)
+            .And.Contain("cwd=" + asset.Path)
+            .And.Contain("--server")
+            .And.Contain("-c" + Environment.NewLine + "Release with spaces");
+    }
+
+    private TestAsset CreateToolFeed(string packageId, string commandName, string identifier)
+    {
+        const string projectName = "AgentToolProbe";
+        TestProject project = new(projectName)
+        {
+            TargetFrameworks = ToolsetInfo.CurrentTargetFramework,
+            IsExe = true,
+        };
+        project.AdditionalProperties["PackAsTool"] = "true";
+        project.AdditionalProperties["PackageId"] = packageId;
+        project.AdditionalProperties["ToolCommandName"] = commandName;
+        project.AdditionalProperties["Version"] = "1.0.0-preview";
+        project.SourceFiles["Program.cs"] = """
+            System.Console.WriteLine("acquired-tool");
+            System.Console.WriteLine("bypass=" + System.Environment.GetEnvironmentVariable("DOTNET_AGENT_DISPATCH_BYPASS"));
+            System.Console.WriteLine("sdk=" + System.Environment.GetEnvironmentVariable("BUILDX_SDK_PATH"));
+            System.Console.WriteLine("host=" + System.Environment.GetEnvironmentVariable("DOTNET_HOST_PATH"));
+            System.Console.WriteLine("cwd=" + System.Environment.CurrentDirectory);
+            foreach (string argument in args) System.Console.WriteLine(argument);
+            return 37;
+            """;
+        var asset = TestAssetsManager.CreateTestProject(project, identifier: commandName + identifier);
+        string feed = Directory.CreateDirectory(Path.Combine(asset.Path, "feed")).FullName;
+        new DotnetPackCommand(Log).WithWorkingDirectory(Path.Combine(asset.Path, projectName))
+            .WithEnvironmentVariable(AgentModeBuildxDispatcher.ModeVariable, "off")
+            .Execute("-o", feed).Should().Pass();
+        File.WriteAllText(Path.Combine(asset.Path, "NuGet.Config"), $"""
+            <configuration>
+              <packageSources>
+                <clear />
+                <add key="tools" value="{feed}" />
+              </packageSources>
+              <packageSourceMapping>
+                <packageSource key="tools">
+                  <package pattern="{packageId}" />
+                </packageSource>
+              </packageSourceMapping>
+            </configuration>
+            """);
+        return asset;
     }
 }

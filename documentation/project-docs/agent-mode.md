@@ -11,10 +11,12 @@ diagnostics, failure behavior, and an explicit opt-out.
 ## Buildx integration
 
 Ordinary `dotnet build` can use the experimental buildx engine inside an agent session.
-This prototype explicitly provisions the internal `Microsoft.DotNet.BuildX` package,
-invoked as `dotnet-buildx` (or `dotnet buildx`). There is no automatic acquisition
-for transparent builds or update service yet. A future public design may acquire and service buildx
-independently of SDK releases, using a tool such as `dnx`; this remains undecided.
+The SDK can use an explicitly configured `Microsoft.DotNet.BuildX` tool or resolve
+`dotnet-buildx` using the normal installed-tool/PATH policy. If no tool resolves, it
+uses the shared `dnx` handler in-process to acquire the package from the caller's
+`NuGet.Config`. Detected-agent builds may acquire a missing tool automatically.
+The pinned internal-package setup below remains a reproducible evaluation option;
+it takes precedence over resolution and acquisition.
 
 The SDK source baseline for this prototype is `c70b3856e7948678daa3950ec5517759754bf47c`.
 Compare the prototype delta against that baseline, not an older fork's `origin/main`.
@@ -323,9 +325,9 @@ Running SDK-side Agent Mode dispatch directly in the native CLI is
 
 | Process-scoped setting | Effect |
 | --- | --- |
-| `DOTNET_AGENT_BUILDX_PATH` | Absolute trusted installed shim or managed assembly. Nothing is resolved from a repository mapping or downloaded on demand. |
-| `DOTNET_AGENT_MODE` unset / `auto` | Route only when provisioned and the [existing telemetry detector](../../src/Cli/dotnet/Telemetry/LLMEnvironmentDetectorForTelemetry.cs) detects an agent. Telemetry upload need not be enabled. |
-| `DOTNET_AGENT_MODE=on` | Explicit local opt-in, even without a detected agent. Requires valid provisioning. Boolean `true` / `1` also work. |
+| `DOTNET_AGENT_BUILDX_PATH` | Optional absolute trusted installed shim or managed assembly. Overrides installed-tool/PATH resolution and on-demand `dnx` acquisition. Invalid explicit paths are errors. |
+| `DOTNET_AGENT_MODE` unset / `auto` | Route eligible builds when the [existing telemetry detector](../../src/Cli/dotnet/Telemetry/LLMEnvironmentDetectorForTelemetry.cs) detects an agent, acquiring the tool if needed. Telemetry upload need not be enabled. |
+| `DOTNET_AGENT_MODE=on` | Explicit local opt-in, even without a detected agent. Boolean `true` / `1` also work. |
 | `DOTNET_AGENT_MODE=off` | Stock SDK behavior. Boolean `false` / `0` also work. |
 | `DOTNET_AGENT_DISPATCH_BYPASS=1` | Stock behavior in nested SDK invocations; overrides mode validation. |
 
