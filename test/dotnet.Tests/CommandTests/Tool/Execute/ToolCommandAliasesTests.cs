@@ -40,6 +40,25 @@ public class ToolCommandAliasesTests : SdkTest
     }
 
     [TestMethod]
+    [DataRow("buildx")]
+    [DataRow("testx")]
+    public void AliasesExpandResponseFilesAndRetainRunnerSeparators(string alias)
+    {
+        string directory = TestAssetsManager.CreateTestDirectory(identifier: alias).Path;
+        string responseFile = Path.Combine(directory, "tool.rsp");
+        File.WriteAllLines(responseFile, ["App with spaces.csproj", "--", "--filter", "Name=A B"]);
+        string[] args = ["-d", alias, "@" + responseFile];
+
+        var result = ToolCommandAliases.TryParseAsToolExecute(Parser.Parse(args), args);
+
+        result.Should().NotBeNull();
+        result!.Errors.Should().BeEmpty();
+        var definition = Assert.IsExactInstanceOfType<DnxCommandDefinition>(result.CommandResult.Command);
+        result.GetValue(definition.CommandArgument).Should().Equal(
+            "App with spaces.csproj", "--", "--filter", "Name=A B");
+    }
+
+    [TestMethod]
     [DataRow("buildx", false)]
     [DataRow("testx", true)]
     public void ExistingCommandsTakePrecedenceAndTheirFailuresAreNotRetried(string alias, bool aot)

@@ -41,7 +41,8 @@ internal static class AgentModeBuildxDispatcher
     {
         exitCode = 0;
         reason = "not-build";
-        if (arguments is not ["build" or "test", ..])
+        string commandName = parseResult.RootSubCommandResult();
+        if (arguments is null || commandName is not ("build" or "test"))
         {
             return false;
         }
@@ -53,7 +54,7 @@ internal static class AgentModeBuildxDispatcher
                 : "no-agent";
             return false;
         }
-        bool test = arguments[0] == "test";
+        bool test = commandName == "test";
         string toolName = test ? "testx" : "buildx";
         if (!TryGetToolArguments(parseResult, arguments, Environment.CurrentDirectory, test,
             out string[] toolArguments, out reason))
@@ -149,7 +150,7 @@ internal static class AgentModeBuildxDispatcher
     }
 
     private static bool IsToolInvocation(ParseResult parseResult, string[]? arguments, bool test)
-        => arguments is { Length: > 0 } && arguments[0] == (test ? "test" : "build")
+        => arguments is { Length: > 0 }
             && (test ? parseResult.CommandResult.Command is TestCommandDefinition
                 : parseResult.CommandResult.Command == Parser.RootCommand.BuildCommand)
             && parseResult.Errors.Count == 0
@@ -184,6 +185,9 @@ internal static class AgentModeBuildxDispatcher
             return false;
         }
 
+        // Use the SDK's expanded tokens, but retain the complete eligibility check before launch.
+        arguments = [test ? "test" : "build", .. parseResult.GetSubArgumentsWithResponseFiles(arguments!)];
+
         // BuildX is not an argv-transparent dotnet build replacement. Unknown forms
         // must remain with the SDK before launching anything, rather than losing a switch or retrying.
         List<string> options = [];
@@ -195,11 +199,6 @@ internal static class AgentModeBuildxDispatcher
             {
                 options.AddRange(arguments[i..]);
                 break;
-            }
-            if (argument.StartsWith('@'))
-            {
-                reason = "response-file";
-                return false;
             }
             if (!argument.StartsWith('-') && !argument.StartsWith('/'))
             {

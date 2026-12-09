@@ -249,6 +249,41 @@ public class AgentModeBuildxTests : SdkTest
     }
 
     [TestMethod]
+    public void ExpandsResponseFilesAfterLeadingRootOptions()
+    {
+        string directory = TestAssetsManager.CreateTestDirectory().Path;
+        string project = Path.Combine(directory, "App.csproj");
+        File.WriteAllText(project, "<Project />");
+        string responseFile = Path.Combine(directory, "build.rsp");
+        File.WriteAllLines(responseFile, ["build", "App.csproj", "-c", "Release with spaces", "--no-restore"]);
+        string[] args = ["-d", "@" + responseFile];
+
+        AgentModeBuildxDispatcher.TryGetBuildxArguments(Parser.Parse(args), args, directory,
+            out string[] translated, out _).Should().BeTrue();
+
+        translated.Should().Equal(project, "--server", "-c", "Release with spaces", "--no-restore");
+    }
+
+    [TestMethod]
+    [DataRow("-p:Example=value", "msbuild-property-override")]
+    [DataRow("--output=out", "output-path-override")]
+    [DataRow("--disable-build-servers", "unsupported-option:disable-build-servers")]
+    public void ExpandedIncompatibleOptionsStillRemainStock(string argument, string expectedReason)
+    {
+        string directory = TestAssetsManager.CreateTestDirectory(identifier: expectedReason).Path;
+        File.WriteAllText(Path.Combine(directory, "App.csproj"), "<Project />");
+        string responseFile = Path.Combine(directory, "build.rsp");
+        File.WriteAllLines(responseFile, ["build", argument]);
+        string[] args = ["@" + responseFile];
+
+        AgentModeBuildxDispatcher.TryGetBuildxArguments(Parser.Parse(args), args, directory,
+            out string[] translated, out string reason).Should().BeFalse();
+
+        translated.Should().BeEmpty();
+        reason.Should().Be(expectedReason);
+    }
+
+    [TestMethod]
     [DataRow("buildx.dll", true)]
     [DataRow("buildx.exe", false)]
     [ResourceLock(WellKnownResources.CurrentDirectory)]
@@ -390,8 +425,10 @@ public class AgentModeBuildxTests : SdkTest
     {
         var asset = CreateToolFeed("Microsoft.DotNet.BuildX", "dotnet-buildx", aot.ToString());
         File.WriteAllText(Path.Combine(asset.Path, "App.csproj"), "<Project />");
+        string responseFile = Path.Combine(asset.Path, "build.rsp");
+        File.WriteAllLines(responseFile, ["build", "App.csproj", "-c", "Release with spaces"]);
 
-        var result = new DotnetCommand(Log, "build", "App.csproj", "-c", "Release with spaces")
+        var result = new DotnetCommand(Log, "-d", "@" + responseFile)
             .WithWorkingDirectory(asset.Path)
             .WithEnvironmentVariable("DOTNET_CLI_ENABLEAOT", aot.ToString())
             .WithEnvironmentVariable("DOTNET_CLI_TELEMETRY_OPTOUT", "1")

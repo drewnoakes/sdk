@@ -22,6 +22,6 @@ internal static class ToolCommandAliases
             return null;
         }
 
-        return Parser.Parse(["dnx", packageId, "--prerelease", "--", .. args.GetSubArguments()]);
+        return Parser.Parse(["dnx", packageId, "--prerelease", "--", .. parseResult.GetSubArgumentsWithResponseFiles(args)]);
     }
 }

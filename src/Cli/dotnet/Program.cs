@@ -189,7 +189,8 @@ public class Program
         Func<Exception, int>? acquisitionFailureHandler = null)
     {
         string commandName = "dotnet-" + parseResult.GetValue(Parser.RootCommand.DotnetSubCommand);
-        if (ToolCommandAliases.GetPackageId(parseResult.GetValue(Parser.RootCommand.DotnetSubCommand)) is not null)
+        bool toolAlias = ToolCommandAliases.GetPackageId(parseResult.GetValue(Parser.RootCommand.DotnetSubCommand)) is not null;
+        if (toolAlias)
         {
             configureCommand ??= AgentModeBuildxDispatcher.ConfigureCommand;
         }
@@ -200,7 +201,7 @@ public class Program
             resolvedCommandSpec = CommandResolver.TryResolveCommandSpec(
                 new DefaultCommandResolverPolicy(),
                 commandName,
-                args.GetSubArguments(),
+                toolAlias ? parseResult.GetSubArgumentsWithResponseFiles(args) : args.GetSubArguments(),
                 FrameworkConstants.CommonFrameworks.NetStandardApp15);
         }
 

@@ -88,7 +88,9 @@ public class AgentModeTestxTests : SdkTest
     {
         string[] args = ["test"];
         var command = new TestCommandDefinition.MicrosoftTestingPlatform();
-        var result = command.Parse([]);
+        RootCommand root = new();
+        root.Subcommands.Add(command);
+        var result = root.Parse(args);
 
         AgentModeBuildxDispatcher.TryGetTestxArguments(result, args, TestAssetsManager.CreateTestDirectory().Path,
             out _, out string reason).Should().BeFalse();
@@ -136,5 +138,9 @@ public class AgentModeTestxTests : SdkTest
     }
 
     private static ParseResult ParseVSTest(string[] args)
-        => new TestCommandDefinition.VSTest().Parse(args[1..]);
+    {
+        RootCommand root = new();
+        root.Subcommands.Add(new TestCommandDefinition.VSTest());
+        return root.Parse(args);
+    }
 }

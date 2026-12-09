@@ -29,7 +29,8 @@ to acquire and run `Microsoft.DotNet.BuildX` or `Microsoft.DotNet.TestX`, allowi
 prerelease versions. Package sources, authentication, and source mapping come from the
 normal `NuGet.Config` hierarchy; the aliases do not select a feed or pin a version.
 Arguments after the alias are forwarded to the tool, including runner arguments after
-`--`. Acquisition errors and tool exit codes are returned without retrying the command.
+`--`. The SDK expands response files before either installed-tool execution or package
+acquisition. Acquisition errors and tool exit codes are returned without retrying the command.
 These explicit aliases work independently of `DOTNET_AGENT_MODE`.
 
 For transparent Agent Mode routing, an acquisition failure instead prints the cause,
@@ -364,7 +365,7 @@ explicit MSBuild property overrides remain on the original SDK path.
 | `--no-dependencies`, explicit `BuildProjectReferences` property | Stock SDK. The package now supports exact no-dependencies via one ordinary build, but adding a client hop would not accelerate it. |
 | Explicit targets such as `/t:test`, binary-log/logger switches | Stock SDK; do not silently drop targets, requested log paths, or logging behavior. |
 
-Help, directives, explicit response files, queries, multiple/missing/ambiguous targets,
+Help, directives, queries, multiple/missing/ambiguous targets,
 file-based apps, other verbs, and other switches stay with the SDK **before** any
 activation message or tool launch. This includes runtime/architecture/self-contained
 switches, restore-specific options, and disabling build servers. Nonempty ambient
@@ -380,6 +381,9 @@ client still represents them as MSBuild assignments internally. Uppercase MSBuil
 verbosity spellings also remain stock rather than reaching its case-sensitive parser.
 Duplicate configuration/framework options retain the SDK's own parse errors instead
 of being reinterpreted using the package's last-value-wins behavior.
+Leading root options and response files use the SDK's already-parsed tokens; expanding
+a response file does not bypass argument eligibility or change the original stock
+fallback invocation.
 
 On activation the CLI emits a short localized runtime message. It pins the package's
 `BUILDX_SDK_PATH` to the already selected SDK, supplies the selected host/root to the
