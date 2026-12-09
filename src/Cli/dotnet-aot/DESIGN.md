@@ -213,6 +213,16 @@ executed twice. If resolution returns no command, reuse-only implicit file-based
 unchanged validated cache; other shorthand shapes defer. The native path also supports explicit
 `dotnet run --file` and positional `dotnet run app.cs`.
 
+**BuildX/TestX aliases** — Explicit `dotnet buildx` and `dotnet testx` invocations
+defer to managed execution before native first-run handling or external-command
+launch, even if an installed/PATH tool resolves. The shared alias helper is linked
+into the native closure, but acquisition and execution remain managed-owned so both
+entry modes apply identical response-file expansion, selected SDK/host context and
+recursion protection. This does not depend on Agent Mode being enabled.
+Transparent Agent Mode build and qualified VSTest redirects use the existing managed
+command fallback. Build-free MTP orchestration retains its native path; this is not
+a native BuildX/TestX dispatch fast path.
+
 **No-build file launch** — `AotRunCommand` handles explicit `--file` and positional
 `dotnet run <path> --no-build` when the prior cache records a synthetic CSC build. Positional discovery runs natively
 only when the current directory contains no project; otherwise it defers so the project receives

@@ -15,6 +15,9 @@ internal static class ToolCommandAliases
         _ => null,
     };
 
+    internal static bool IsPackageAlias(ParseResult parseResult)
+        => GetPackageId(parseResult.GetValue(Parser.RootCommand.DotnetSubCommand)) is not null;
+
     internal static ParseResult? TryParseAsToolExecute(ParseResult parseResult, string[] args)
     {
         if (GetPackageId(parseResult.GetValue(Parser.RootCommand.DotnetSubCommand)) is not { } packageId)

@@ -295,6 +295,7 @@
     <Compile Include="$(MSBuildThisFileDirectory)..\dotnet\CommandFactory\CommandResolution\GenericPlatformCommandSpecFactory.cs" Link="CommandFactory\CommandResolution\GenericPlatformCommandSpecFactory.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)..\dotnet\CommandFactory\CommandResolution\ActivityContextFactory.cs" Link="CommandFactory\CommandResolution\ActivityContextFactory.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)..\dotnet\Commands\Tool\ToolCommandSpecCreator.cs" Link="Commands\Tool\ToolCommandSpecCreator.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)..\dotnet\Commands\Tool\Execute\ToolCommandAliases.cs" Link="Commands\Tool\Execute\ToolCommandAliases.cs" />
     <!-- Local tools manifest + resolver cache (used by LocalToolsCommandResolver). -->
     <Compile Include="$(MSBuildThisFileDirectory)..\dotnet\ToolManifest\ToolManifestFinder.cs" Link="ToolManifest\ToolManifestFinder.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)..\dotnet\ToolManifest\ToolManifestEditor.cs" Link="ToolManifest\ToolManifestEditor.cs" />

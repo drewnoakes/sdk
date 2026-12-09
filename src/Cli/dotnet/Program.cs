@@ -189,7 +189,7 @@ public class Program
         Func<Exception, int>? acquisitionFailureHandler = null)
     {
         string commandName = "dotnet-" + parseResult.GetValue(Parser.RootCommand.DotnetSubCommand);
-        bool toolAlias = ToolCommandAliases.GetPackageId(parseResult.GetValue(Parser.RootCommand.DotnetSubCommand)) is not null;
+        bool toolAlias = ToolCommandAliases.IsPackageAlias(parseResult);
         if (toolAlias)
         {
             configureCommand ??= AgentModeBuildxDispatcher.ConfigureCommand;

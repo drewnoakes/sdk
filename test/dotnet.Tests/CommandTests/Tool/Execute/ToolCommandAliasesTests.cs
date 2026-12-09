@@ -60,6 +60,8 @@ public class ToolCommandAliasesTests : SdkTest
 
     [TestMethod]
     [DataRow("buildx", false)]
+    [DataRow("buildx", true)]
+    [DataRow("testx", false)]
     [DataRow("testx", true)]
     public void ExistingCommandsTakePrecedenceAndTheirFailuresAreNotRetried(string alias, bool aot)
     {
@@ -67,16 +69,18 @@ public class ToolCommandAliasesTests : SdkTest
         if (OperatingSystem.IsWindows())
         {
             File.WriteAllText(Path.Combine(directory, $"dotnet-{alias}.cmd"),
-                "@echo off\r\necho installed-tool %*\r\nexit /b 37\r\n");
+                "@echo off\r\nif not \"%DOTNET_AGENT_DISPATCH_BYPASS%\"==\"1\" exit /b 31\r\necho installed-tool %*\r\necho sdk=%BUILDX_SDK_PATH%\r\nexit /b 37\r\n");
         }
         else
         {
             string path = Path.Combine(directory, $"dotnet-{alias}");
-            File.WriteAllText(path, "#!/bin/sh\nprintf 'installed-tool %s\\n' \"$*\"\nexit 37\n");
+            File.WriteAllText(path, "#!/bin/sh\n[ \"$DOTNET_AGENT_DISPATCH_BYPASS\" = 1 ] || exit 31\nprintf 'installed-tool %s\\n' \"$*\"\nprintf 'sdk=%s\\n' \"$BUILDX_SDK_PATH\"\nexit 37\n");
             File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         }
 
-        var result = new DotnetCommand(Log, alias, "App.csproj", "--no-server")
+        string responseFile = Path.Combine(directory, "tool.rsp");
+        File.WriteAllLines(responseFile, ["App.csproj", "--no-server"]);
+        var result = new DotnetCommand(Log, "-d", alias, "@" + responseFile)
             .WithWorkingDirectory(directory)
             .WithEnvironmentVariable("PATH", directory + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH"))
             .WithEnvironmentVariable("DOTNET_CLI_ENABLEAOT", aot.ToString())
@@ -84,7 +88,8 @@ public class ToolCommandAliasesTests : SdkTest
             .Execute();
 
         result.ExitCode.Should().Be(37);
-        result.StdOut.Should().Contain("installed-tool App.csproj --no-server");
+        result.StdOut.Should().Contain("installed-tool App.csproj --no-server")
+            .And.Contain("sdk=" + SdkTestContext.Current.ToolsetUnderTest.SdkFolderUnderTest);
     }
 
     [TestMethod]
