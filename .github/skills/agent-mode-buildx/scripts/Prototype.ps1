@@ -20,10 +20,14 @@ $cacheDirectory = Join-Path $stateDirectory 'cache'
 $bootstrap = Join-Path $repositoryRoot '.dotnet\dotnet.exe'
 $toolDirectory = Join-Path $stateDirectory 'tools'
 $buildx = Join-Path $toolDirectory 'dotnet-buildx.exe'
-$packageVersion = '11.11.34-preview'
-$packageSha256 = 'F7B594E6857D1A2D874A650C2169FD50DCD0290C24AF5D0B2C752AD61A9378EE'
+$testx = Join-Path $toolDirectory 'dotnet-testx.exe'
+$packageVersion = '11.13.95-preview'
+$packageSha256 = '1943AC8A7FE8B8BE7D41A0334A39600C5742890FD2E37F222079B8ECD76D5ABF'
+$testxPackageSha256 = 'E259187D3875C4CEAE5899FACA982B8EA1B239536194E1D5200BBCD938BB16E0'
 $package = Join-Path $toolDirectory ".store\microsoft.dotnet.buildx\$packageVersion\microsoft.dotnet.buildx\$packageVersion\microsoft.dotnet.buildx.$packageVersion.nupkg"
+$testxPackage = Join-Path $toolDirectory ".store\microsoft.dotnet.testx\$packageVersion\microsoft.dotnet.testx\$packageVersion\microsoft.dotnet.testx.$packageVersion.nupkg"
 $packagedServer = Join-Path (Split-Path $package) 'tools\net10.0\any\server'
+$testxPackagedServer = Join-Path (Split-Path $testxPackage) 'tools\net10.0\any\server'
 $serverDirectory = Join-Path $stateDirectory "build-server\$packageVersion"
 $serverHost = Join-Path $serverDirectory 'buildx-server.exe'
 $feed = 'https://devdiv.pkgs.visualstudio.com/_packaging/dotnet-core-internal-tooling/nuget/v3/index.json'
@@ -31,6 +35,8 @@ $redist = Join-Path $repositoryRoot "artifacts\bin\redist\$Configuration\dotnet"
 $hostPath = Join-Path $redist 'dotnet.exe'
 $sample = Join-Path $stateDirectory 'sample'
 $project = Join-Path $sample 'Sample.csproj'
+$testSample = Join-Path $stateDirectory 'test-sample'
+$testProject = Join-Path $testSample 'AgentMode.Tests.csproj'
 $savedEnvironment = [Environment]::GetEnvironmentVariables()
 $results = [Collections.Generic.List[object]]::new()
 
@@ -76,51 +82,73 @@ function Check([bool] $Condition, [string] $Message) {
     if (-not $Condition) { throw $Message }
 }
 
-function Assert-PinnedTool {
+function Assert-PinnedTools([switch] $AllowMissing) {
     $result = Invoke-Captured $bootstrap @('tool', 'list', '--tool-path', $toolDirectory, '--format', 'json') $repositoryRoot
     Check ($result.ExitCode -eq 0) "Could not inspect the installed tool version: $($result.StdErr)"
-    $tools = @((($result.StdOut | ConvertFrom-Json).data) | Where-Object packageId -EQ 'microsoft.dotnet.buildx')
-    Check ($tools.Count -eq 1) "The private tool directory must contain Microsoft.DotNet.BuildX $packageVersion."
-    Check ($tools[0].version -ceq $packageVersion) "Expected Microsoft.DotNet.BuildX $packageVersion; found $($tools[0].version). Automatic updates are not supported."
-    Check ($tools[0].commands -contains 'dotnet-buildx') 'The pinned tool command is missing.'
-    Check ((Test-Path -LiteralPath $package) -and (Test-Path -LiteralPath $buildx)) 'The pinned tool installation is incomplete.'
-    Check ((Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash -ceq $packageSha256) 'The installed package differs from the checked-in SHA-256 pin. Refusing to use it.'
+    $tools = @(($result.StdOut | ConvertFrom-Json).data)
+    foreach ($expected in @(
+        @{ Id = 'microsoft.dotnet.buildx'; Command = 'dotnet-buildx'; Executable = $buildx; Package = $package; Hash = $packageSha256 },
+        @{ Id = 'microsoft.dotnet.testx'; Command = 'dotnet-testx'; Executable = $testx; Package = $testxPackage; Hash = $testxPackageSha256 }
+    )) {
+        $installed = @($tools | Where-Object packageId -EQ $expected.Id)
+        if ($AllowMissing -and $installed.Count -eq 0 -and
+            -not (Test-Path -LiteralPath $expected.Package) -and -not (Test-Path -LiteralPath $expected.Executable)) { continue }
+        Check ($installed.Count -eq 1) "The private tool directory must contain $($expected.Id) $packageVersion."
+        Check ($installed[0].version -ceq $packageVersion) "Expected $($expected.Id) $packageVersion; found $($installed[0].version). Automatic updates are not supported."
+        Check ($installed[0].commands -contains $expected.Command) 'The pinned tool command is missing.'
+        Check ((Test-Path -LiteralPath $expected.Package) -and (Test-Path -LiteralPath $expected.Executable)) 'The pinned tool installation is incomplete.'
+        Check ((Get-FileHash -LiteralPath $expected.Package -Algorithm SHA256).Hash -ceq $expected.Hash) 'The installed package differs from the checked-in SHA-256 pin. Refusing to use it.'
+    }
+    if ((Test-Path -LiteralPath $packagedServer) -and (Test-Path -LiteralPath $testxPackagedServer)) {
+        foreach ($file in Get-ChildItem -LiteralPath $packagedServer -File) {
+            $other = Join-Path $testxPackagedServer $file.Name
+            Check ((Test-Path -LiteralPath $other) -and
+                (Get-FileHash -LiteralPath $other -Algorithm SHA256).Hash -eq (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash) "BuildX/TestX server payloads differ: $($file.Name)"
+        }
+    }
 }
 
-function Run-Check([string] $Name, [string[]] $Arguments, [bool] $Dispatch, [bool] $Success = $true) {
-    $result = Invoke-Captured $hostPath $Arguments $sample
+function Run-Check([string] $Name, [string[]] $Arguments, [bool] $Dispatch, [bool] $Success = $true,
+    [string] $Tool = 'buildx', [string] $Directory = $sample) {
+    $result = Invoke-Captured $hostPath $Arguments $Directory
     $text = $result.StdOut + $result.StdErr
     $text | Set-Content -LiteralPath (Join-Path $stateDirectory "$Name.log")
     Write-Host "[$Name] exit=$($result.ExitCode)"
     Write-Host $text.TrimEnd()
     Check (($result.ExitCode -eq 0) -eq $Success) "$Name returned an unexpected exit code. See $Name.log."
-    Check ($text.Contains('Agent mode: using experimental buildx.') -eq $Dispatch) "$Name took the wrong route."
+    Check ($text.Contains("Agent mode: using experimental $Tool.") -eq $Dispatch) "$Name took the wrong route."
     $results.Add([pscustomobject]@{
         Name = $Name
         ExitCode = $result.ExitCode
-        Buildx = $Dispatch
+        Buildx = $Dispatch -and $Tool -eq 'buildx'
+        Testx = $Dispatch -and $Tool -eq 'testx'
         AotEnabled = $env:DOTNET_CLI_ENABLEAOT
     })
     return $result
 }
 
-function Get-SampleServers {
+function Get-SampleServers([string] $Workspace = $sample) {
     Get-CimInstance Win32_Process -Filter "Name = 'buildx-server.exe'" | Where-Object {
         $_.ExecutablePath -eq $serverHost -and (
-            $_.CommandLine.Contains('--workspace "' + $sample + '" ') -or
-            $_.CommandLine.Contains('--workspace ' + $sample + ' '))
+            $_.CommandLine.Contains('--workspace "' + $Workspace + '" ') -or
+            $_.CommandLine.Contains('--workspace ' + $Workspace + ' '))
     }
 }
 
 function Stop-SampleServer([switch] $ReportFailureOnly) {
-    if ((Test-Path -LiteralPath $buildx) -and (Test-Path -LiteralPath $project)) {
-        $owned = @(Get-SampleServers)
-        if ($owned.Count -eq 0) { return }
-        $result = Invoke-Captured $buildx @($project, '--stop-server') $sample
-        if ($result.ExitCode -ne 0) {
-            $message = "Could not stop the sample server: $($result.StdErr)"
-            if ($ReportFailureOnly) { Write-Warning $message }
-            else { throw $message }
+    foreach ($workspace in @(
+        @{ Project = $project; Directory = $sample },
+        @{ Project = $testProject; Directory = $testSample }
+    )) {
+        if ((Test-Path -LiteralPath $buildx) -and (Test-Path -LiteralPath $workspace.Project)) {
+            $owned = @(Get-SampleServers $workspace.Directory)
+            if ($owned.Count -eq 0) { continue }
+            $result = Invoke-Captured $buildx @($workspace.Project, '--stop-server') $workspace.Directory
+            if ($result.ExitCode -ne 0) {
+                $message = "Could not stop the sample server: $($result.StdErr)"
+                if ($ReportFailureOnly) { Write-Warning $message }
+                else { throw $message }
+            }
         }
     }
 }
@@ -166,18 +194,22 @@ try {
     if ($Action -eq 'Setup') {
         . (Join-Path $repositoryRoot 'eng\common\tools.ps1')
         InitializeDotNetCli -install $true | Out-Null
-        if (Test-Path -LiteralPath $buildx) { Assert-PinnedTool }
+        if ((Test-Path -LiteralPath $buildx) -or (Test-Path -LiteralPath $testx)) { Assert-PinnedTools -AllowMissing }
         Stop-SampleServer
         Stop-PrivateSdkServers
         Invoke-Checked (Join-Path $repositoryRoot 'build.cmd') @('-c', $Configuration, '-binaryLog',
             '-binaryLogName', 'AgentModeBuildx.binlog')
-        if (-not (Test-Path -LiteralPath $package)) {
-            $installArguments = @('tool', 'install', 'Microsoft.DotNet.BuildX', '--tool-path', $toolDirectory,
+        foreach ($tool in @(
+            @{ Id = 'Microsoft.DotNet.BuildX'; Package = $package },
+            @{ Id = 'Microsoft.DotNet.TestX'; Package = $testxPackage }
+        )) {
+            if (Test-Path -LiteralPath $tool.Package) { continue }
+            $installArguments = @('tool', 'install', $tool.Id, '--tool-path', $toolDirectory,
                 '--add-source', $feed, '--version', "[$packageVersion]", '--no-cache')
             if ($Interactive) { $installArguments += '--interactive' }
             Invoke-Checked $bootstrap $installArguments
         }
-        Assert-PinnedTool
+        Assert-PinnedTools
         Invoke-Checked $bootstrap @('msbuild', 'src\Cli\dotnet\dotnet.csproj', '-t:UpdateXlf',
             "-p:Configuration=$Configuration", '-nologo', '-v:minimal')
         $rid = 'win-' + [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString().ToLowerInvariant()
@@ -186,15 +218,15 @@ try {
         Check ($null -ne $template) "The bootstrap SDK apphost template for $rid is missing."
         Invoke-Checked $bootstrap @((Join-Path $PSScriptRoot 'CreatePackagedServerHost.cs'), '--',
             $packagedServer, $template.FullName, $serverDirectory, $bootstrap)
-        Write-Host "Provisioned Microsoft.DotNet.BuildX $packageVersion. Custom SDK: $hostPath"
+        Write-Host "Provisioned Microsoft.DotNet.BuildX and Microsoft.DotNet.TestX $packageVersion. Custom SDK: $hostPath"
         return
     }
 
     Check ((Test-Path -LiteralPath $package) -and (Test-Path -LiteralPath $hostPath) -and
         (Test-Path -LiteralPath $serverHost)) 'Run Setup successfully first.'
-    Assert-PinnedTool
+    Assert-PinnedTools
     $properties = Invoke-Captured $bootstrap @('msbuild', 'src\Cli\dotnet\dotnet.csproj',
-        "-p:Configuration=$Configuration", '-getProperty:Version,SdkTargetFramework', '-nologo') $repositoryRoot
+        "-p:Configuration=$Configuration", '-getProperty:Version,SdkTargetFramework,MicrosoftNETTestSdkPackageVersion,MSTestVersion', '-nologo') $repositoryRoot
     Check ($properties.ExitCode -eq 0) "Could not evaluate SDK identity: $($properties.StdErr)"
     $identity = ($properties.StdOut | ConvertFrom-Json).Properties
     $sdkDirectory = Join-Path $redist "sdk\$($identity.Version)"
@@ -208,7 +240,7 @@ try {
         if ($name -like 'DOTNET_ROOT*') { [Environment]::SetEnvironmentVariable($name, $null) }
     }
     $env:DOTNET_ROOT = $redist
-    $env:PATH = "$redist$([IO.Path]::PathSeparator)$env:PATH"
+    $env:PATH = "$redist$([IO.Path]::PathSeparator)$toolDirectory$([IO.Path]::PathSeparator)$env:PATH"
     $env:DOTNET_ROLL_FORWARD_TO_PRERELEASE = '1'
     $env:BUILDX_SDK_PATH = $sdkDirectory
     $env:BUILDX_SERVER_EXE = $serverHost
@@ -216,6 +248,7 @@ try {
     $env:DOTNET_AGENT_DISPATCH_BYPASS = $null
     $env:DOTNET_AGENT_MODE = $null
     $env:DOTNET_AGENT_BUILDX_PATH = $buildx
+    $env:DOTNET_AGENT_TESTX_PATH = $testx
     $env:DOTNET_CLI_HOME = Join-Path $stateDirectory 'home'
 
     if ($Action -eq 'Stop') { Stop-SampleServer; Stop-PrivateSdkServers; return }
@@ -224,7 +257,7 @@ try {
         Check (Test-Path -LiteralPath $shellDirectory -PathType Container) 'The shell working directory does not exist. Run Verify first for the default sample.'
         Push-Location $shellDirectory
         try {
-            Write-Host "Process-scoped custom SDK shell. Run dotnet build; exit to restore the parent environment."
+            Write-Host "Process-scoped custom SDK shell. Run dotnet build or dotnet test; exit to restore the parent environment."
             & (Get-Process -Id $PID).Path -NoLogo -NoProfile -NoExit
         }
         finally { Pop-Location; Stop-SampleServer; Stop-PrivateSdkServers }
@@ -265,6 +298,42 @@ try {
 "@ | Set-Content -LiteralPath $project
     $source = Join-Path $sample 'Program.cs'
     $output = Join-Path $sample "bin\Debug\$targetFramework\Sample.dll"
+    New-Item -ItemType Directory -Path $testSample -Force | Out-Null
+    foreach ($name in @('Directory.Build.props', 'Directory.Build.targets', 'Directory.Packages.props')) {
+        '<Project />' | Set-Content -LiteralPath (Join-Path $testSample $name)
+    }
+    Copy-Item -LiteralPath (Join-Path $repositoryRoot 'NuGet.config') -Destination (Join-Path $testSample 'NuGet.Config')
+    @{ sdk = @{ version = $identity.Version; paths = @('$host$'); rollForward = 'disable'; allowPrerelease = $true }
+        test = @{ runner = 'VSTest' } } |
+        ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $testSample 'global.json')
+    @"
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>$targetFramework</TargetFramework>
+    <IsTestProject>true</IsTestProject>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="$($identity.MicrosoftNETTestSdkPackageVersion)" />
+    <PackageReference Include="MSTest.TestFramework" Version="$($identity.MSTestVersion)" />
+    <PackageReference Include="MSTest.TestAdapter" Version="$($identity.MSTestVersion)" />
+  </ItemGroup>
+</Project>
+"@ | Set-Content -LiteralPath $testProject
+    @'
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+[TestClass]
+public sealed class AgentModeTests
+{
+    [TestMethod]
+    public void ReadsExpectedValue() => Assert.AreEqual("expected", Probe.Value);
+}
+'@ | Set-Content -LiteralPath (Join-Path $testSample 'Tests.cs')
+    $testSource = Join-Path $testSample 'Probe.cs'
+    $passingTestSource = 'public static class Probe { public static string Value => "expected"; }'
+    $passingTestSource | Set-Content -LiteralPath $testSource
+    $testOutput = Join-Path $testSample "bin\Debug\$targetFramework\AgentMode.Tests.dll"
+    $env:DOTNET_TEST_RUNNER = $null
     $agentVariables = [regex]::Matches(
         [IO.File]::ReadAllText((Join-Path $repositoryRoot 'src\Cli\dotnet\Telemetry\LLMEnvironmentDetectorForTelemetry.cs')),
         '"([A-Z][A-Z0-9_]+)"') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
@@ -274,6 +343,7 @@ try {
         ConvertTo-Json | Set-Content -LiteralPath (Join-Path $stateDirectory 'verification.json')
     $serverStopped = $false
     $serverPids = [Collections.Generic.List[int]]::new()
+    $testServerPids = [Collections.Generic.List[int]]::new()
 
     try {
         Check (Test-Path -LiteralPath (Join-Path $sdkDirectory 'dotnet-aot.dll')) 'NativeAOT product artifact is missing.'
@@ -303,8 +373,38 @@ try {
                 Check ($servers[0].ProcessId -eq $serverPids[0]) 'The resident server was not reused.'
             }
             $serverPids.Add($servers[0].ProcessId)
+
+            $testInitial = Run-Check "$native-test-initial" @('test', $testProject,
+                '--logger', 'console;verbosity=normal') $true $true 'testx' $testSample
+            Check ($testInitial.StdOut -match 'Passed:\s+1') 'The original VSTest runner did not execute the MSTest test.'
+            $testHash = (Get-FileHash -LiteralPath $testOutput).Hash
+            $testTime = (Get-Item -LiteralPath $testOutput).LastWriteTimeUtc
+            $testRepeat = Run-Check "$native-test-repeat" @('test', $testProject, '--no-restore') $true $true 'testx' $testSample
+            Check ($testRepeat.StdOut -match 'Passed:\s+1') 'The no-op build did not rerun the test.'
+            Check (((Get-FileHash -LiteralPath $testOutput).Hash -eq $testHash) -and
+                (Get-Item -LiteralPath $testOutput).LastWriteTimeUtc -eq $testTime) 'The repeated test build rewrote its assembly.'
+            'public static class Probe { public static string Value => "changed"; }' | Set-Content -LiteralPath $testSource
+            $testFailure = Run-Check "$native-test-edited-failure" @('test', $testProject, '--no-restore') $true $false 'testx' $testSample
+            Check ($testFailure.StdOut -match 'Failed:\s+1') 'The edited test failure was not preserved.'
+            Check ((Get-FileHash -LiteralPath $testOutput).Hash -ne $testHash) 'The edited test assembly was not rebuilt.'
+            $passingTestSource | Set-Content -LiteralPath $testSource
+            $testRecovery = Run-Check "$native-test-recovered" @('test', $testProject, '--no-restore',
+                '--filter', 'FullyQualifiedName~ReadsExpectedValue') $true $true 'testx' $testSample
+            Check ($testRecovery.StdOut -match 'Passed:\s+1') 'TestX did not preserve the runner filter or recover after an edit.'
+            $testServers = @(Get-SampleServers $testSample)
+            Check ($testServers.Count -eq 1) 'The TestX resident server could not be identified.'
+            if ($testServerPids.Count -gt 0) {
+                Check ($testServers[0].ProcessId -eq $testServerPids[0]) 'The TestX resident server was not reused.'
+            }
+            $testServerPids.Add($testServers[0].ProcessId)
+            $testAlias = Run-Check "$native-test-alias" @('testx', $testProject, '--no-build') $false $true 'testx' $testSample
+            Check ($testAlias.StdOut -match 'Passed:\s+1') 'The explicit TestX alias did not run the original runner.'
         }
 
+        $null = Run-Check 'buildx-alias' @('buildx', $project, '--server', '--no-restore') $false
+        @('build', 'Sample.csproj', '--no-restore') |
+            Set-Content -LiteralPath (Join-Path $sample 'build.rsp')
+        $null = Run-Check 'response-file' @('-d', '@build.rsp') $true
         $env:AI_AGENT = $null
         $env:CLAUDECODE = '1'
         $null = Run-Check 'shared-detector-claude' @('build', '--no-restore') $true
@@ -315,7 +415,7 @@ try {
         $null = Run-Check 'disabled' @('build') $false
         $env:DOTNET_AGENT_MODE = $null
         $env:DOTNET_AGENT_BUILDX_PATH = $null
-        $null = Run-Check 'unprovisioned' @('build') $false
+        $null = Run-Check 'resolved-buildx' @('build') $true
         $env:DOTNET_AGENT_BUILDX_PATH = $buildx
         $null = Run-Check 'supported-arguments' @('build', 'Sample.csproj', '-c', 'Release', '-f', $targetFramework,
             '-v', 'quiet', '--no-restore') $true
@@ -384,6 +484,7 @@ try {
         Check ((Get-FileHash -LiteralPath $longReference).Hash -eq (Get-FileHash -LiteralPath $copiedReference).Hash) 'Long-path assembly resolution/copy changed its bytes.'
         Stop-SampleServer
         Check (@(Get-SampleServers).Count -eq 0) 'The sample server did not exit.'
+        Check (@(Get-SampleServers $testSample).Count -eq 0) 'The TestX sample server did not exit.'
         Stop-PrivateSdkServers
         $serverStopped = $true
 
@@ -392,11 +493,14 @@ try {
             CompletedUtc = [DateTime]::UtcNow.ToString('O')
             Package = 'Microsoft.DotNet.BuildX'
             PackageVersion = $packageVersion
-            PackageSourceCommit = '9f741fb41067df8677ef4ab2856558ba057f2e0b'
+            PackageSourceCommit = '24b485eaf29995a4415288e2b69f7364e35258be'
             PackageSha256 = (Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash
+            TestxPackage = 'Microsoft.DotNet.TestX'
+            TestxPackageSha256 = (Get-FileHash -LiteralPath $testxPackage -Algorithm SHA256).Hash
             ServerHost = $serverHost
             ServerHostSha256 = (Get-FileHash -LiteralPath $serverHost -Algorithm SHA256).Hash
             ServerProcessIds = @($serverPids | Select-Object -Unique)
+            TestxServerProcessIds = @($testServerPids | Select-Object -Unique)
             LongPathReferenceLength = $longReference.Length
             ServerPayload = @(Get-ChildItem -LiteralPath $packagedServer -File | ForEach-Object {
                 $copy = Join-Path $serverDirectory $_.Name
@@ -415,6 +519,7 @@ try {
     }
     finally {
         'System.Console.WriteLine("agent-buildx-edited");' | Set-Content -LiteralPath $source
+        $passingTestSource | Set-Content -LiteralPath $testSource
         if (-not $serverStopped) {
             Stop-SampleServer -ReportFailureOnly
             Stop-PrivateSdkServers

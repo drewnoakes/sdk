@@ -12,11 +12,17 @@ command or MSBuild property.
 
 ## CLI Surface
 
-The authoritative root command and option registry is
+The authoritative built-in root command and option registry is
 [`DotNetCommandDefinition.cs`](../../src/Cli/Microsoft.DotNet.Cli.Definitions/Commands/DotNetCommandDefinition.cs).
 [`Parser.cs`](../../src/Cli/dotnet/Parser.cs) attaches managed and AOT actions, and
 [`Program.cs`](../../src/Cli/dotnet/Program.cs) handles external-command and file-based-app
 fallback.
+Package-backed aliases are owned by
+[`ToolCommandAliases`](../../src/Cli/dotnet/Commands/Tool/Execute/ToolCommandAliases.cs),
+after normal external-command resolution. Agent Mode's pre-launch eligibility and
+tool delegation are owned by
+[`AgentModeBuildxDispatcher`](../../src/Cli/dotnet/AgentModeBuildxDispatcher.cs);
+see the [routing contract](../../documentation/project-docs/agent-mode.md#routing-contract).
 
 | Surface | Examples | Definition / implementation |
 | --- | --- | --- |
@@ -25,6 +31,7 @@ fallback.
 | Tools and workloads | `tool`, `workload`, `sdk` | Shared definitions; handlers under [`dotnet/Commands`](../../src/Cli/dotnet/Commands) |
 | Global options | `--info`, `--version`, `--list-sdks`, `--list-runtimes` | [`DotNetCommandDefinition`](../../src/Cli/Microsoft.DotNet.Cli.Definitions/Commands/DotNetCommandDefinition.cs) |
 | External commands | `dotnet-<name>` executable resolution | [`Program.ExecuteExternalCommand`](../../src/Cli/dotnet/Program.cs) and [`CommandFactory`](../../src/Cli/dotnet/CommandFactory) |
+| Package-backed aliases | `buildx`, `testx` | [`ToolCommandAliases`](../../src/Cli/dotnet/Commands/Tool/Execute/ToolCommandAliases.cs) and the shared [`dnx`/tool executor](../../src/Cli/dotnet/Commands/Tool/Execute/ToolExecuteCommand.cs) |
 
 Changing command definitions can affect managed CLI behavior, Native AOT behavior,
 `--help`, completions, telemetry, and snapshots. Follow

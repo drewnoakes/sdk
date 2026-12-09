@@ -36,9 +36,16 @@ runtime-library generators or `dotnet/sdk` for SDK analyzers.
 ### Shared CLI Definition Tree
 
 [`DotNetCommandDefinition`](../../src/Cli/Microsoft.DotNet.Cli.Definitions/Commands/DotNetCommandDefinition.cs)
-is the command registry. [`Parser.cs`](../../src/Cli/dotnet/Parser.cs) attaches managed
+is the built-in command registry. [`Parser.cs`](../../src/Cli/dotnet/Parser.cs) attaches managed
 or AOT actions to that common tree. Keep definitions dependency-light and AOT-safe;
 managed-only behavior is excluded from the AOT build with `#if !CLI_AOT`.
+Known package-backed external aliases are separately mapped by
+[`ToolCommandAliases`](../../src/Cli/dotnet/Commands/Tool/Execute/ToolCommandAliases.cs).
+Before built-in build/test handlers execute,
+[`AgentModeBuildxDispatcher`](../../src/Cli/dotnet/AgentModeBuildxDispatcher.cs) can
+delegate qualified invocations through the shared tool executor; its
+[routing contract](../../documentation/project-docs/agent-mode.md#routing-contract)
+defines stock fallback and child-context boundaries.
 
 ### MSBuild SDK Import Pair
 
@@ -195,8 +202,10 @@ layout and packaging. This is composition, not the normal home for product behav
    emits the generated accessors without adding a runtime assembly.
 3. Both paths use the shared command tree. The managed parser attaches handlers;
    unsupported AOT operations continue in the managed CLI.
-4. Built-in commands execute their handlers. Unmatched managed commands are resolved as
-   external `dotnet-*` commands, with file-based C# execution as another fallback.
+4. Built-in commands execute their handlers, unless Agent Mode selects a qualified
+   external-tool path before invocation. Unmatched managed commands are resolved as
+   external `dotnet-*` commands, with file-based C# execution and known package-backed
+   aliases as further fallbacks.
 5. Build-family commands forward to MSBuild. MSBuild loads the SDK resolvers, then imports
    `Sdk.props`, evaluates the project, and imports `Sdk.targets`.
 6. Shipping targets invoke SDK tasks and integrate compiler, NuGet, runtime, and workload

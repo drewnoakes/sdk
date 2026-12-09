@@ -3,14 +3,15 @@
 Agent Mode lets the .NET SDK apply toolchain improvements when it detects an agent
 session, without requiring the agent to learn replacement commands.
 
-Buildx is the first integration in this prototype, not the definition of Agent Mode.
+Buildx and TestX are integrations in this prototype, not the definition of Agent Mode.
 Additional toolchain improvements can be integrated over time. The goal is a faster
 agent development loop while preserving normal SDK selection, correct outputs,
 diagnostics, failure behavior, and an explicit opt-out.
 
 ## Buildx integration
 
-Ordinary `dotnet build` can use the experimental buildx engine inside an agent session.
+Ordinary `dotnet build` and qualified VSTest `dotnet test` invocations can use the
+experimental BuildX/TestX tools inside an agent session.
 The SDK can use an explicitly configured `Microsoft.DotNet.BuildX` tool or resolve
 `dotnet-buildx` using the normal installed-tool/PATH policy. If no tool resolves, it
 uses the shared `dnx` handler in-process to acquire the package from the caller's
@@ -32,6 +33,9 @@ Arguments after the alias are forwarded to the tool, including runner arguments 
 `--`. The SDK expands response files before either installed-tool execution or package
 acquisition. Acquisition errors and tool exit codes are returned without retrying the command.
 These explicit aliases work independently of `DOTNET_AGENT_MODE`.
+One-shot acquisition uses this baseline's normal NuGet cache and version lookup;
+cached package bytes do not guarantee offline version resolution. Use an installed
+tool or an explicit tool-path override for a feed-independent invocation.
 
 For transparent Agent Mode routing, an acquisition failure instead prints the cause,
 the stable `tool-acquisition-failed` reason, and recovery guidance, then invokes the
@@ -50,13 +54,14 @@ tool package.
 | --- | --- | --- |
 | Custom SDK CLI | Detects agent context, checks eligibility, and selects stock or accelerated execution. | The ordinary `dotnet` host after SDK selection; NativeAOT build handling retains its managed fallback. |
 | Packaged `dotnet-buildx` client | Makes incremental-build decisions and orchestrates work. | The [SDK dispatcher](../../src/Cli/dotnet/AgentModeBuildxDispatcher.cs), with translated arguments and the selected SDK/host context. |
+| Packaged `dotnet-testx` client | Uses BuildX for test preparation, then runs the selected test runner. | The same dispatcher for qualified VSTest invocations; MTP remains stock. |
 | Generated `buildx-server.exe` launcher | Starts the unchanged managed server using the Windows launch workaround described below. | The BuildX client, through `BUILDX_SERVER_EXE`, when a resident server needs starting. |
 | Packaged `buildx-server.dll` | Hosts MSBuild from the selected SDK and reuses its evaluation/build state across requests. | The launcher at startup; subsequent build requests arrive from the client over a local named pipe. |
 
 The relevant flows are:
 
 1. **Provisioning:** [Prototype.ps1](../../.github/skills/agent-mode-buildx/scripts/Prototype.ps1)
-   builds the custom SDK and installs the pinned tool.
+   builds the custom SDK and installs the pinned tools.
    [CreatePackagedServerHost.cs](../../.github/skills/agent-mode-buildx/scripts/CreatePackagedServerHost.cs)
    copies the package's server files and generates the launcher from the bootstrap
    SDK's apphost template. This is an ordinary managed application launch, not another
@@ -69,7 +74,7 @@ The relevant flows are:
    over the named pipe. The client returns an exit code to the SDK, which returns it
    to the caller without replaying the operation through another engine.
 3. **No-op and stock paths:** an up-to-date client can return without compiling or
-   starting a server. Unsupported SDK invocations or disabled/unprovisioned Agent Mode
+   starting a server. Unsupported SDK invocations or disabled Agent Mode
    stay with the SDK handler and do not launch this client or server. The package also
    owns its own decisions to spawn ordinary SDK operations; nested SDK invocations
    inherit the dispatch bypass to prevent recursion.
@@ -78,9 +83,11 @@ The relevant flows are:
    private SDK's MSBuild worker/compiler servers; those are not the BuildX server.
    Without an explicit stop, the BuildX server has its own idle timeout.
 
-The pinned package sources define [client startup and IPC][fastbuild-client],
+The original integration's source references describe [client startup and IPC][fastbuild-client],
 [server SDK registration][fastbuild-server], and
-[resident MSBuild state and lifetime][fastbuild-loop]. The SDK borrows the apphost
+[resident MSBuild state and lifetime][fastbuild-loop] at the earlier
+`9f741fb41067df8677ef4ab2856558ba057f2e0b` revision. The current paired package
+revision and payload checks are recorded below. The SDK borrows the apphost
 template for this local workaround; ownership of the resident server remains with
 BuildX.
 
@@ -107,7 +114,8 @@ exit
 pwsh -NoProfile -File $prototype Stop
 ```
 
-`Setup` installs exactly **Microsoft.DotNet.BuildX 11.11.34-preview** from
+`Setup` installs exactly **Microsoft.DotNet.BuildX and Microsoft.DotNet.TestX
+11.13.95-preview** from
 `https://devdiv.pkgs.visualstudio.com/_packaging/dotnet-core-internal-tooling/nuget/v3/index.json`
 into `artifacts\agent-mode\tools`. Add `-Interactive` if the existing credential provider
 requires sign-in. It uses the bootstrap SDK pinned by `global.json` and runs
@@ -115,17 +123,25 @@ requires sign-in. It uses the bootstrap SDK pinned by `global.json` and runs
 Use `-Configuration Debug` consistently for a Debug environment. Do not copy a different
 experiment's SDK or loose accelerator binaries into this layout.
 
-The checked-in `Prototype.ps1` is the pin for this isolated `--tool-path` installation:
-`--version [11.11.34-preview]`, with package SHA-256
-`F7B594E6857D1A2D874A650C2169FD50DCD0290C24AF5D0B2C752AD61A9378EE`.
+The checked-in `Prototype.ps1` pins this isolated `--tool-path` installation to
+`--version [11.13.95-preview]`, with these package SHA-256 hashes:
+
+| Package | SHA-256 |
+| --- | --- |
+| Microsoft.DotNet.BuildX | `1943AC8A7FE8B8BE7D41A0334A39600C5742890FD2E37F222079B8ECD76D5ABF` |
+| Microsoft.DotNet.TestX | `E259187D3875C4CEAE5899FACA982B8EA1B239536194E1D5200BBCD938BB16E0` |
+
 It never runs `tool update` or selects the latest version. Setup and subsequent actions
-check the installed tool's reported version and package hash, failing on drift rather
-than silently accepting or updating it. Upgrading requires an explicit edit to both
-checked-in pins followed by the real-package verification. The repository-wide tool
+check each installed tool's reported version and package hash, failing on drift rather
+than silently accepting or updating it. The two packages' server payloads must be
+byte-identical so the profile does not mix a newer TestX client with an older server.
+Upgrading requires an explicit edit to the checked-in pins followed by real-package
+verification. This does not pin the SDK's general one-shot aliases, which use normal
+NuGet version resolution. The repository-wide tool
 manifest is not used for this private installation.
 
 The setup also creates a native apphost for the **unchanged packaged server DLLs** under
-`artifacts\agent-mode\build-server\11.11.34-preview`, using the bootstrap SDK's apphost
+`artifacts\agent-mode\build-server\11.13.95-preview`, using the bootstrap SDK's apphost
 template and `Microsoft.NET.HostModel`. This versioned directory contains only the
 buildx server bundle, not all Agent Mode tooling: the generated `buildx-server.exe`,
 packaged `buildx-server.dll`, runtime/dependency metadata, and
@@ -133,9 +149,9 @@ packaged `buildx-server.dll`, runtime/dependency metadata, and
 make the server itself NativeAOT-compiled.
 
 Verification and the child shell explicitly set
-`BUILDX_SERVER_EXE` to that launcher. This is a local provisioning **mitigation** for
-Windows handle inheritance: the package's managed-sidecar launch redirects its three
-standard streams, but an additional captured caller pipe can still survive in the
+`BUILDX_SERVER_EXE` to that launcher. This retains the local provisioning **mitigation**
+for Windows handle inheritance found with the earlier package: its managed-sidecar
+launch redirected its three standard streams, but an additional captured caller pipe could survive in the
 resident process and prevent EOF after the build client exits. The native apphost uses
 BuildX's existing Windows shell-detached launch instead. No accelerator source or
 packaged DLL is rebuilt, and verification records their matching SHA-256 hashes.
@@ -150,26 +166,33 @@ three standard streams are replaced. An absolute-host shell-detached launch or a
 RID-specific packaged apphost needs upstream qualification. The local launcher is not
 that shipping fix. `--no-server` is another supported mitigation but loses the resident
 MSBuild benefit; it is deliberately not used by this prototype.
-The [packaged launcher source][fastbuild-client]
-shows the managed versus native/apphost launch branches at the package's source commit.
+The [original launcher source][fastbuild-client] shows the managed versus native/apphost
+launch branches at the earlier source revision. Current paired-package verification
+qualifies the mitigated path, not the unmodified managed-sidecar launch.
 
-`Verify` creates a self-contained sample under `artifacts\agent-mode\sample`, with
+`Verify` creates a self-contained build sample under `artifacts\agent-mode\sample`, with
 `global.json` pinned to the built SDK and repository build imports isolated. It checks
 real initial/repeated/edited builds, output execution, SDK identity, both CLI entry modes,
 another telemetry-recognized agent, telemetry opt-out, stock controls, and failures.
+It also creates `artifacts\agent-mode\test-sample`, selecting VSTest explicitly and
+using this repository's evaluated MSTest/test-SDK package versions. The TestX checks
+require an actual passing test, no-op rerun without rewriting the assembly, an edited
+test failure, recovery with a runner filter, explicit aliases, and resident-server reuse
+through both entry modes. MTP remains outside transparent TestX routing.
 Each verification resets only its private `artifacts\agent-mode\cache` so the initial
 build is a cold resident-engine check, independent of previous demo/cache state.
 It retains command logs and exact SDK/package identity in
 `artifacts\agent-mode\verification.json`, then stops that sample's resident server.
 The sample's framework comes from the built SDK's bundled consumer-version metadata,
 not the repository's internal assembly TFM (currently `net11.0` and `net12.0`, respectively).
-SDK regression tests remain under `AgentModeBuildxTests`; run them through the
+SDK regression tests are under `AgentModeBuildxTests`, `AgentModeTestxTests`, and
+`ToolCommandAliasesTests`; run them through the
 [run-tests workflow](../../.github/skills/run-tests/SKILL.md).
 
 `Shell` changes only a child process's environment. Exit it to undo the configuration.
 Agent detection is still required there; a human can set `DOTNET_AGENT_MODE=on` in
 that child shell for an explicit local opt-in.
-`Stop` addresses this sample workspace's BuildX server and uses the private SDK's
+`Stop` addresses both sample workspaces' BuildX servers and uses the private SDK's
 MSBuild shutdown command plus its exact compiler DLL's `-shutdown` entry point.
 It does not enumerate compiler toolsets in the shared NuGet cache. `Setup` also shuts
 those down before rebuilding, avoiding Windows file locks on the redist. No global
@@ -187,7 +210,8 @@ pwsh -NoProfile -Command {
   $repo = (Get-Location).Path
   $env:PATH = "$repo\artifacts\bin\redist\Release\dotnet;$env:PATH"
   $env:DOTNET_AGENT_BUILDX_PATH = "$repo\artifacts\agent-mode\tools\dotnet-buildx.exe"
-  $env:BUILDX_SERVER_EXE = "$repo\artifacts\agent-mode\build-server\11.11.34-preview\buildx-server.exe"
+  $env:DOTNET_AGENT_TESTX_PATH = "$repo\artifacts\agent-mode\tools\dotnet-testx.exe"
+  $env:BUILDX_SERVER_EXE = "$repo\artifacts\agent-mode\build-server\11.13.95-preview\buildx-server.exe"
   $env:BUILDX_CACHE_DIR = "$repo\artifacts\agent-mode\cache"
   $env:DOTNET_AGENT_MODE = 'auto'
   $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = '0'
@@ -204,7 +228,7 @@ the adjacent verification/log files if they are still useful:
 
 ```powershell
 Remove-Item -LiteralPath artifacts\agent-mode\tools, artifacts\agent-mode\build-server,
-  artifacts\agent-mode\sample, artifacts\agent-mode\home, artifacts\agent-mode\cache,
+  artifacts\agent-mode\sample, artifacts\agent-mode\test-sample, artifacts\agent-mode\home, artifacts\agent-mode\cache,
   artifacts\agent-mode\compat-output, artifacts\agent-mode\compat-artifacts,
   artifacts\agent-mode\long-path -Recurse -Force
 ```
@@ -215,8 +239,8 @@ Treat a version change as an explicit compatibility update, not routine demo set
 A newer feed version is a candidate, not automatically a supported version.
 
 **Current integration decision:** keep the custom SDK targeting the published,
-hash-pinned `Microsoft.DotNet.BuildX 11.11.34-preview` package. Do not substitute a
-locally built tool into XiaoYun's evaluation environment.
+hash-pinned `Microsoft.DotNet.BuildX`/`Microsoft.DotNet.TestX 11.13.95-preview` pair.
+Do not substitute a locally built tool into XiaoYun's evaluation environment.
 The [native-CLI qualification checklist](#native-cli-package-migration)
 below records the migration and the checks required for subsequent updates.
 
@@ -225,6 +249,7 @@ below records the migration and the checks required for subsequent updates.
    ```powershell
    $feed = 'https://devdiv.pkgs.visualstudio.com/_packaging/dotnet-core-internal-tooling/nuget/v3/index.json'
    .\.dotnet\dotnet.exe package search Microsoft.DotNet.BuildX --source $feed --prerelease --exact-match --format json
+   .\.dotnet\dotnet.exe package search Microsoft.DotNet.TestX --source $feed --prerelease --exact-match --format json
    ```
 
 2. **Inspect an isolated candidate.** Deliberately choose an exact version from that
@@ -232,7 +257,7 @@ below records the migration and the checks required for subsequent updates.
    different release. Use an empty candidate directory, leaving the working demo alone:
 
    ```powershell
-   $candidateVersion = '11.11.34-preview'
+   $candidateVersion = '11.13.95-preview'
    $candidateDirectory = Join-Path (Get-Location) "artifacts\agent-mode\candidates\$candidateVersion"
    if (Test-Path -LiteralPath $candidateDirectory) {
      throw 'Choose an empty candidate directory; do not overwrite a previous qualification.'
@@ -251,13 +276,16 @@ below records the migration and the checks required for subsequent updates.
    supported arguments, and server payload layout. In particular, this prototype assumes
    `dotnet-buildx` and `tools\net10.0\any\server`; a renamed command or changed layout
    requires corresponding implementation changes, not just new version/hash values.
+   Repeat acquisition and hash inspection for `Microsoft.DotNet.TestX`, and compare
+   every server payload file byte-for-byte before sharing `BUILDX_SERVER_EXE`.
    Reassess whether the Windows server-launch workaround is still necessary.
 
 3. **Preserve rollback, then update the pins.** Before editing, run the existing
    `Prototype.ps1 Stop` with the old pins. Save both old pin values and the last
    successful verification/logs, then move
    `artifacts\agent-mode\tools` to a clearly named, unused backup directory. Retain the
-   old version's `build-server` directory. Update `$packageVersion` and `$packageSha256`
+   old version's `build-server` directory. Update `$packageVersion`, `$packageSha256`,
+   and `$testxPackageSha256`
    in [Prototype.ps1](../../.github/skills/agent-mode-buildx/scripts/Prototype.ps1) to the
    candidate's exact version and acquired SHA-256. Update this guide and the
    [skill](../../.github/skills/agent-mode-buildx/SKILL.md), including versioned example
@@ -271,7 +299,7 @@ below records the migration and the checks required for subsequent updates.
    mapping, stock controls, failure propagation, capture completion, and cleanup to pass.
    Run affected SDK regression tests through the
    [run-tests workflow](../../.github/skills/run-tests/SKILL.md), especially
-   `AgentModeBuildxTests` when invocation or routing changes. Retain the new
+   `AgentModeBuildxTests`, `AgentModeTestxTests`, and `ToolCommandAliasesTests` when invocation or routing changes. Retain the new
    `verification.json` and logs with their version, hash, architecture, and server
    identity. Qualify on every platform that will be used for the demo.
 
@@ -284,19 +312,21 @@ below records the migration and the checks required for subsequent updates.
 
 ### Native CLI package migration
 
-The prototype now consumes `Microsoft.DotNet.BuildX 11.11.34-preview`, source commit
-`9f741fb41067df8677ef4ab2856558ba057f2e0b`. That commit contains the merge of
-[the CLI compatibility change](https://devdiv.visualstudio.com/DevDiv/_git/vs-green/pullrequest/799658).
-It replaces the old `Microsoft.FastBuild 11.9.10-preview` package. Its command,
-server files, and environment prefix are now `dotnet-buildx`, `buildx-server`, and
-`BUILDX_*`; old `FASTBUILD_*` settings are not the configuration contract for this pin.
+The paired profile consumes `Microsoft.DotNet.BuildX` and `Microsoft.DotNet.TestX
+11.13.95-preview`, whose package metadata records source commit
+`24b485eaf29995a4415288e2b69f7364e35258be`. The earlier BuildX-only profile used
+`11.11.34-preview` after [the CLI compatibility change](https://devdiv.visualstudio.com/DevDiv/_git/vs-green/pullrequest/799658),
+replacing `Microsoft.FastBuild 11.9.10-preview`. The command, server files, and
+environment prefix remain `dotnet-buildx`, `buildx-server`, and `BUILDX_*`;
+old `FASTBUILD_*` settings are not this profile's configuration contract.
 
 [TryGetBuildxArguments](../../src/Cli/dotnet/AgentModeBuildxDispatcher.cs) now forwards
-the original allowlisted configuration/framework aliases, verbosity spellings, and
-no-logo switches. It no longer synthesizes `-p:` transport for typed options or parses
+allowlisted configuration/framework aliases, verbosity spellings, and no-logo switches.
+Direct invocations retain their spellings; response files use the SDK's normalized
+tokens. It no longer synthesizes `-p:` transport for typed options or parses
 and re-emits verbosity values. `--no-incremental` remains unchanged.
 
-Keep the complete-argument eligibility check, response-file/raw-input protection,
+Keep the complete-argument eligibility check, response-file expansion and validation,
 target discovery, selected SDK/host context, recursion bypass, console notices, and
 stock fallback semantics. **Do not remove the generic-property or output/artifacts
 fallbacks simply because the new parser accepts more spellings.** Explicit targets,
@@ -434,7 +464,7 @@ verbosity. When Agent Mode is enabled but declines an incompatible request, stde
 prints `Agent mode: using the stock SDK (<reason>).` before the original SDK handler
 runs. Stable reason codes such as `unsupported-option:no-dependencies` explain why
 acceleration was not used. Nested bypass invocations do not repeat these notices;
-ordinary no-agent/disabled/unprovisioned calls stay quiet unless verbosity is raised.
+ordinary no-agent/disabled calls stay quiet unless verbosity is raised.
 Query stdout stays machine-readable.
 Explicit property overrides instead produce the clearer
 `Agent mode: buildx skipped due to MSBuild property override; using the stock SDK (msbuild-property-override).`
@@ -469,7 +499,7 @@ Open the configured `Shell -WorkingDirectory C:\path\to\consumer` described abov
 then start `copilot` there. Leave `DOTNET_AGENT_MODE` unset or `auto`; do not manufacture
 an agent marker or force mode `on` for this check.
 
-Copilot CLI 1.0.105 was exercised with this package and custom SDK. Its shell tool set
+The earlier BuildX-only profile was exercised with Copilot CLI 1.0.105. Its shell tool set
 `COPILOT_CLI=1`, which the [shared detector](../../src/Cli/dotnet/Telemetry/LLMEnvironmentDetectorForTelemetry.cs)
 already recognizes. With inherited agent markers cleared, the non-agent control stayed
 stock, while the actual CLI agent's ordinary `dotnet build` calls used buildx.
