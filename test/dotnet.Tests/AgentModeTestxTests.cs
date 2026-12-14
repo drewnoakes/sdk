@@ -128,7 +128,6 @@ public class AgentModeTestxTests : SdkTest
             .WithEnvironmentVariable("AI_AGENT", "github_copilot_app_agent")
             .WithEnvironmentVariable(AgentModeBuildxDispatcher.ModeVariable, "auto")
             .WithEnvironmentVariable(AgentModeBuildxDispatcher.BypassVariable, "")
-            .WithEnvironmentVariable(AgentModeBuildxDispatcher.TestxPathVariable, "")
             .WithEnvironmentVariable("NUGET_PACKAGES", Path.Combine(directory, "packages"))
             .Execute();
 

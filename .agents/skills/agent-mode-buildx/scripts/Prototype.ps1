@@ -245,10 +245,8 @@ try {
     $env:BUILDX_SDK_PATH = $sdkDirectory
     $env:BUILDX_SERVER_EXE = $serverHost
     $env:BUILDX_CACHE_DIR = $cacheDirectory
-    $env:DOTNET_AGENT_DISPATCH_BYPASS = $null
+    $env:__DOTNET_AGENT_DISPATCH_BYPASS = $null
     $env:DOTNET_AGENT_MODE = $null
-    $env:DOTNET_AGENT_BUILDX_PATH = $buildx
-    $env:DOTNET_AGENT_TESTX_PATH = $testx
     $env:DOTNET_CLI_HOME = Join-Path $stateDirectory 'home'
 
     if ($Action -eq 'Stop') { Stop-SampleServer; Stop-PrivateSdkServers; return }
@@ -414,9 +412,7 @@ public sealed class AgentModeTests
         $env:DOTNET_AGENT_MODE = 'off'
         $null = Run-Check 'disabled' @('build') $false
         $env:DOTNET_AGENT_MODE = $null
-        $env:DOTNET_AGENT_BUILDX_PATH = $null
         $null = Run-Check 'resolved-buildx' @('build') $true
-        $env:DOTNET_AGENT_BUILDX_PATH = $buildx
         $null = Run-Check 'supported-arguments' @('build', 'Sample.csproj', '-c', 'Release', '-f', $targetFramework,
             '-v', 'quiet', '--no-restore') $true
         $releaseSdk = Get-Content -LiteralPath (Join-Path $sample "obj\Release\$targetFramework\agent-sdk.txt") -Raw
@@ -463,9 +459,6 @@ public sealed class AgentModeTests
         $null = Run-Check 'artifacts-path' @('build', '--artifacts-path', '..\compat-artifacts') $false
         Check (@(Get-ChildItem (Join-Path $stateDirectory 'compat-artifacts\bin') -Recurse -Filter Sample.dll).Count -gt 0) 'The stock artifacts-path fallback did not produce the requested assembly.'
         $null = Run-Check 'invalid-verbosity' @('build', '--verbosity', 'invalid') $false $false
-        $env:DOTNET_AGENT_BUILDX_PATH = Join-Path $stateDirectory 'missing.exe'
-        $null = Run-Check 'invalid-tool-path' @('build') $false $false
-        $env:DOTNET_AGENT_BUILDX_PATH = $buildx
         'this is not valid C#;' | Set-Content -LiteralPath $source
         $null = Run-Check 'compiler-failure' @('build') $true $false
         'System.Console.WriteLine("agent-buildx-edited");' | Set-Content -LiteralPath $source

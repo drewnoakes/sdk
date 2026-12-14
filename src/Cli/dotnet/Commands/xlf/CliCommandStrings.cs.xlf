@@ -97,11 +97,6 @@
         <target state="new">Agent mode {0} command: {1}</target>
         <note>{0} is the tool name. {1} is the command line, shown only at detailed/diagnostic verbosity.</note>
       </trans-unit>
-      <trans-unit id="AgentModeToolInvalidPath">
-        <source>Set {0} to the absolute path of the trusted {1} executable or managed assembly installed for this prototype.</source>
-        <target state="new">Set {0} to the absolute path of the trusted {1} executable or managed assembly installed for this prototype.</target>
-        <note>{0} is an environment variable name. {1} is the tool name, buildx or testx.</note>
-      </trans-unit>
       <trans-unit id="AgentModeToolPropertyOverride">
         <source>Agent mode: {0} skipped due to MSBuild property override; using the stock SDK ({1}).</source>
         <target state="new">Agent mode: {0} skipped due to MSBuild property override; using the stock SDK ({1}).</target>
@@ -3763,16 +3758,6 @@ Chcete pokračovat?</target>
         <source>Tool package download needs confirmation. Run in interactive mode or use the "--yes" command-line option to confirm.</source>
         <target state="translated">Stažení balíčku nástroje vyžaduje potvrzení. Spusťte v interaktivním režimu nebo potvrďte akci pomocí možnosti příkazového řádku --yes.</target>
         <note>{Locked="--yes"}</note>
-      </trans-unit>
-      <trans-unit id="ToolExecuteCachedToolFeedProbeFailed">
-        <source>Using cached {0} version {1}: the package feed check failed. {2}</source>
-        <target state="new">Using cached {0} version {1}: the package feed check failed. {2}</target>
-        <note>{0} is a package ID, {1} is a version, and {2} is the feed error. Verbose output only.</note>
-      </trans-unit>
-      <trans-unit id="ToolExecuteCachedToolFeedProbeTimedOut">
-        <source>Using cached {0} version {1}: the package feed check exceeded {2} ms.</source>
-        <target state="new">Using cached {0} version {1}: the package feed check exceeded {2} ms.</target>
-        <note>{0} is a package ID, {1} is a version, and {2} is the feed-check timeout in milliseconds. Verbose output only.</note>
       </trans-unit>
       <trans-unit id="ToolExecuteCommandDescription">
         <source>Executes a tool from source without permanently installing it.</source>

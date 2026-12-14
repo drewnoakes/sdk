@@ -180,9 +180,10 @@ public class ToolExecuteCommandTests : SdkTest
 
         var result = await ToolExecuteCommand.ProbeFeedsForBestVersionAsync(downloader.Object, new PackageLocation(),
             new PackageId("probe"), VersionRange.Parse("*"), NuGetVersion.Parse("1.0.0"),
-            VerbosityOptions.quiet, new RestoreActionConfig(), CancellationToken.None, timeoutMilliseconds: 25);
+            VerbosityOptions.quiet, new RestoreActionConfig(), CancellationToken.None);
 
-        result.Should().BeNull();
+        result.version.Should().Be(NuGetVersion.Parse("1.0.0"));
+        result.source.Should().BeNull();
         requestCanceled.Should().BeTrue();
         timer.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(5));
     }
@@ -228,6 +229,7 @@ public class ToolExecuteCommandTests : SdkTest
     }
 
     [TestMethod]
+    [ResourceLock(WellKnownResources.EnvironmentVariables)]
     public async Task TheRealNuGetFeedRequestIsCanceledWithinTheProbeBudget()
     {
         await using StalledFeed feed = new();
@@ -245,14 +247,24 @@ public class ToolExecuteCommandTests : SdkTest
         var downloader = new ToolPackageDownloader(store, currentWorkingDirectory: directory);
         using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.CancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(10));
+        string? previousTimeout = Environment.GetEnvironmentVariable(ToolExecuteCommand.FeedTimeoutEnvironmentVariableName);
+        Environment.SetEnvironmentVariable(ToolExecuteCommand.FeedTimeoutEnvironmentVariableName, "500");
         Stopwatch timer = Stopwatch.StartNew();
+        (NuGetVersion? version, PackageSource? source) result;
+        try
+        {
+            result = await ToolExecuteCommand.ProbeFeedsForBestVersionAsync(downloader,
+                new PackageLocation(nugetConfig: new FilePath(config)), new PackageId("probe"), VersionRange.Parse("*"),
+                NuGetVersion.Parse("1.0.0"), VerbosityOptions.quiet, new RestoreActionConfig(),
+                deadline.Token);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(ToolExecuteCommand.FeedTimeoutEnvironmentVariableName, previousTimeout);
+        }
 
-        var result = await ToolExecuteCommand.ProbeFeedsForBestVersionAsync(downloader,
-            new PackageLocation(nugetConfig: new FilePath(config)), new PackageId("probe"), VersionRange.Parse("*"),
-            NuGetVersion.Parse("1.0.0"), VerbosityOptions.quiet, new RestoreActionConfig(),
-            deadline.Token, timeoutMilliseconds: 500);
-
-        result.Should().BeNull();
+        result.version.Should().Be(NuGetVersion.Parse("1.0.0"));
+        result.source.Should().BeNull();
         feed.RequestReceived.Task.IsCompleted.Should().BeTrue("the test must reach a real HTTP request");
         timer.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(5));
     }

@@ -15,10 +15,20 @@ namespace Microsoft.DotNet.Cli;
 
 internal static class AgentModeBuildxDispatcher
 {
+    /// <summary>
+    /// Controls transparent Agent Mode routing for eligible <c>dotnet build</c> and VSTest <c>dotnet test</c>
+    /// invocations. Unset or <c>auto</c> enables routing when an LLM/agent environment is detected;
+    /// <c>on</c>/<c>true</c>/<c>1</c> forces routing; <c>off</c>/<c>false</c>/<c>0</c> keeps stock SDK behavior.
+    /// </summary>
     internal const string ModeVariable = "DOTNET_AGENT_MODE";
-    internal const string BuildxPathVariable = "DOTNET_AGENT_BUILDX_PATH";
-    internal const string TestxPathVariable = "DOTNET_AGENT_TESTX_PATH";
-    internal const string BypassVariable = "DOTNET_AGENT_DISPATCH_BYPASS";
+
+    /// <summary>
+    /// Internal recursion guard (not a user-facing setting; users should set <see cref="ModeVariable"/>
+    /// to <c>off</c>). Set to <c>1</c> by the SDK on launched BuildX/TestX child processes to prevent
+    /// nested <c>dotnet</c> invocations from re-entering Agent Mode dispatch. Takes precedence over
+    /// <see cref="ModeVariable"/> validation.
+    /// </summary>
+    internal const string BypassVariable = "__DOTNET_AGENT_DISPATCH_BYPASS";
 
     internal static void ReportFallback(ParseResult parseResult, string reason)
     {
@@ -70,35 +80,18 @@ internal static class AgentModeBuildxDispatcher
         }
 
         reason = "dispatch-error";
-        string? toolPath = Environment.GetEnvironmentVariable(test ? TestxPathVariable : BuildxPathVariable);
-        if (string.IsNullOrWhiteSpace(toolPath))
+        string[] aliasArguments = [toolName, .. toolArguments];
+        exitCode = Program.ExecuteExternalCommand(aliasArguments, Parser.Parse(aliasArguments), cancellationToken, command =>
         {
-            string[] aliasArguments = [toolName, .. toolArguments];
-            exitCode = Program.ExecuteExternalCommand(aliasArguments, Parser.Parse(aliasArguments), cancellationToken, command =>
-            {
-                ConfigureCommand(command);
-                ReportActivation(parseResult, command.StartInfo, toolName);
-            }, error =>
-            {
-                Reporter.Error.WriteLine(string.Format(CliCommandStrings.AgentModeToolAcquisitionFailed,
-                    ToolCommandAliases.GetPackageId(toolName), Environment.NewLine, error.Message.Split('\n', 2)[0].Trim(), ModeVariable));
-                return Parser.InvokeAsync(parseResult, cancellationToken).GetAwaiter().GetResult();
-            });
-            reason = "supported";
-            return true;
-        }
-
-        ProcessStartInfo startInfo = CreateStartInfo(
-            toolPath,
-            toolArguments,
-            new Muxer().MuxerPath,
-            SdkPaths.SdkDirectory,
-            toolName);
-
-        ReportActivation(parseResult, startInfo, toolName);
+            ConfigureCommand(command);
+            ReportActivation(parseResult, command.StartInfo, toolName);
+        }, error =>
+        {
+            Reporter.Error.WriteLine(string.Format(CliCommandStrings.AgentModeToolAcquisitionFailed,
+                ToolCommandAliases.GetPackageId(toolName), Environment.NewLine, error.Message.Split('\n', 2)[0].Trim(), ModeVariable));
+            return Parser.InvokeAsync(parseResult, cancellationToken).GetAwaiter().GetResult();
+        });
         reason = "supported";
-        using Process process = new() { StartInfo = startInfo };
-        exitCode = new Utils.Command(process).Execute(cancellationToken).ExitCode;
         return true;
     }
 
@@ -324,43 +317,10 @@ internal static class AgentModeBuildxDispatcher
         _ => null,
     };
 
-    internal static ProcessStartInfo CreateStartInfo(
-        string? buildxPath, string[] arguments, string dotnetHostPath, string sdkDirectory, string toolName = "buildx")
-    {
-        if (string.IsNullOrWhiteSpace(buildxPath) || !Path.IsPathFullyQualified(buildxPath) ||
-            !File.Exists(buildxPath) ||
-            Path.GetFullPath(buildxPath).Equals(Path.GetFullPath(dotnetHostPath),
-                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) ||
-            Path.GetFullPath(buildxPath).Equals(Path.Combine(sdkDirectory, "dotnet.dll"),
-                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
-        {
-            throw new GracefulException(string.Format(CliCommandStrings.AgentModeToolInvalidPath,
-                toolName == "testx" ? TestxPathVariable : BuildxPathVariable, toolName));
-        }
-
-        bool managed = Path.GetExtension(buildxPath).Equals(".dll", StringComparison.OrdinalIgnoreCase);
-        ProcessStartInfo startInfo = new(managed ? dotnetHostPath : buildxPath)
-        {
-            UseShellExecute = false,
-            WorkingDirectory = Environment.CurrentDirectory,
-        };
-        if (managed)
-        {
-            startInfo.ArgumentList.Add(buildxPath);
-        }
-        foreach (string argument in arguments)
-        {
-            startInfo.ArgumentList.Add(argument);
-        }
-
-        ConfigureStartInfo(startInfo, dotnetHostPath, sdkDirectory);
-        return startInfo;
-    }
-
     internal static void ConfigureCommand(Utils.Command command)
         => ConfigureStartInfo(command.StartInfo, new Muxer().MuxerPath, SdkPaths.SdkDirectory);
 
-    private static void ConfigureStartInfo(ProcessStartInfo startInfo, string dotnetHostPath, string sdkDirectory)
+    internal static void ConfigureStartInfo(ProcessStartInfo startInfo, string dotnetHostPath, string sdkDirectory)
     {
         startInfo.WorkingDirectory = Environment.CurrentDirectory;
         string dotnetRoot = Path.GetDirectoryName(dotnetHostPath)!;

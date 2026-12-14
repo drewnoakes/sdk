@@ -3,21 +3,24 @@
 Agent Mode lets the .NET SDK apply toolchain improvements when it detects an agent
 session, without requiring the agent to learn replacement commands.
 
-Buildx and TestX are integrations in this prototype, not the definition of Agent Mode.
+BuildX and TestX are integrations in this prototype, not the definition of Agent Mode.
 Additional toolchain improvements can be integrated over time. The goal is a faster
 agent development loop while preserving normal SDK selection, correct outputs,
 diagnostics, failure behavior, and an explicit opt-out.
 
-## Buildx integration
+## BuildX integration
 
 Ordinary `dotnet build` and qualified VSTest `dotnet test` invocations can use the
 experimental BuildX/TestX tools inside an agent session.
-The SDK can use an explicitly configured `Microsoft.DotNet.BuildX` tool or resolve
-`dotnet-buildx` using the normal installed-tool/PATH policy. If no tool resolves, it
-uses the shared `dnx` handler in-process to acquire the package from the caller's
-`NuGet.Config`. Detected-agent builds may acquire a missing tool automatically.
-The pinned internal-package setup below remains a reproducible evaluation option;
-it takes precedence over resolution and acquisition.
+For each verb, the SDK first resolves `dotnet-buildx` or `dotnet-testx` using the
+normal installed-tool/PATH policy (including `.config/dotnet-tools.json` local tool
+manifests). If no tool resolves — or if a manifest-pinned alias has not been restored
+yet — it invokes the shared `dnx` handler in-process to acquire `Microsoft.DotNet.BuildX`
+or `Microsoft.DotNet.TestX` from the caller's `NuGet.Config` (falling back to the stock
+SDK if acquisition fails). Eligible detected-agent builds and VSTest runs may therefore
+acquire a missing tool automatically.
+The pinned internal-package setup below remains a reproducible evaluation option by
+installing the verified shims into a private tools directory prepended to `PATH`.
 
 This integration is rebased onto upstream `main` at
 `b30a646cb33f3f2699335778e9edf23ef27f461c`. Compare against `upstream/main`, not an
@@ -47,22 +50,46 @@ use the same NuGet matching rules as feed resolution.
 `DNX_FEED_TIMEOUT_MILLISECONDS` can set a positive probe budget; invalid values use
 100 ms. This bounds only the cached tool's update check, not a cold acquisition or
 the download of a newly discovered version. `--no-cache` bypasses cached-version
-selection and requires normal feed resolution. Probe failures/timeouts are explained
-at verbose logging level; configuration errors and caller cancellation are not
-silently treated as offline success. New acquisitions continue to use normal NuGet
-configuration, authentication, and source mapping.
+selection and requires normal feed resolution. Configuration errors and caller
+cancellation are not silently treated as offline success. New acquisitions continue to
+use normal NuGet configuration, authentication, and source mapping.
 
 For transparent Agent Mode routing, an acquisition failure instead prints the cause,
 the stable `tool-acquisition-failed` reason, and recovery guidance, then invokes the
 original built-in command. Its exit code is preserved. Cancellation and failures
-after a tool starts do not trigger this fallback, and invalid explicit tool paths
-remain errors. No process-global redirect state is used to carry the fallback.
+after a tool starts do not trigger this fallback. No process-global redirect state is
+used to carry the fallback.
+
+#### Per-repository version pinning
+
+Because normal installed-tool resolution (`DefaultCommandResolverPolicy`) checks
+[`LocalToolsCommandResolver`](../../src/Cli/dotnet/CommandFactory/CommandResolution/LocalToolsCommandResolver.cs)
+before `PATH` and before one-shot `dnx` acquisition, a repository can pin a known-good
+version of `Microsoft.DotNet.BuildX` or `Microsoft.DotNet.TestX` in a standard
+`.config/dotnet-tools.json` local tool manifest (for example, as an escape hatch if a
+newer feed release regresses). Both explicit aliases (`dotnet buildx` / `dotnet testx`)
+and transparent Agent Mode routing pick up the manifest's pinned version instead of
+floating to the latest feed package.
+
+- **Auto-restore on fresh checkouts:** If the pinned BuildX/TestX package has not been
+  restored yet (for example in a fresh clone or worktree), `Program.ExecuteExternalCommand`
+  hands the unrestored pin to [`ToolExecuteCommand`](../../src/Cli/dotnet/Commands/Tool/Execute/ToolExecuteCommand.cs),
+  which restores that exact manifest version automatically, caches it for subsequent
+  invocations, and runs it — no manual `dotnet tool restore` is required. If manifest
+  restore fails during transparent Agent Mode routing, the CLI reports
+  `tool-acquisition-failed` and falls back to the stock SDK command rather than failing
+  `dotnet build` or `dotnet test`.
+- **Pins a version, does not disable Agent Mode:** `.config/dotnet-tools.json` is
+  strictly for .NET tool package versions; disabling Agent Mode itself still uses
+  `DOTNET_AGENT_MODE=off`. Repo-level Agent Mode policy and per-optimization switches
+  are tracked separately under
+  [per-repository configuration](#per-repository-configuration-configagent-modejson).
 
 ### Components and invocation paths
 
-The SDK decides whether to redirect a build; the buildx client decides what needs
-building; and the resident buildx server hosts MSBuild from the selected SDK.
-The buildx client and server are separate from the SDK and come from the pinned
+The SDK decides whether to redirect a build; the BuildX client decides what needs
+building; and the resident BuildX server hosts MSBuild from the selected SDK.
+The BuildX client and server are separate from the SDK and come from the pinned
 tool package.
 
 | Component | Function | Invoked by |
@@ -158,7 +185,7 @@ manifest is not used for this private installation.
 The setup also creates a native apphost for the **unchanged packaged server DLLs** under
 `artifacts\agent-mode\build-server\11.13.95-preview`, using the bootstrap SDK's apphost
 template and `Microsoft.NET.HostModel`. This versioned directory contains only the
-buildx server bundle, not all Agent Mode tooling: the generated `buildx-server.exe`,
+BuildX server bundle, not all Agent Mode tooling: the generated `buildx-server.exe`,
 packaged `buildx-server.dll`, runtime/dependency metadata, and
 `Microsoft.Build.Locator.dll`. The launcher starts the managed server; it does not
 make the server itself NativeAOT-compiled.
@@ -197,7 +224,7 @@ through both entry modes. MTP remains outside transparent TestX routing.
 Each verification resets only its private `artifacts\agent-mode\cache` so the initial
 build is a cold resident-engine check, independent of previous demo/cache state.
 It retains command logs and exact SDK/package identity in
-`artifacts\agent-mode\verification.json`, then stops that sample's resident server.
+`artifacts\agent-mode\verification.json`, then stops both samples' resident servers.
 The sample's framework comes from the built SDK's bundled consumer-version metadata,
 not the repository's internal assembly TFM. `verification.json` records both values
 for the SDK actually qualified.
@@ -224,9 +251,7 @@ leak into the parent shell:
 ```powershell
 pwsh -NoProfile -Command {
   $repo = (Get-Location).Path
-  $env:PATH = "$repo\artifacts\bin\redist\Release\dotnet;$env:PATH"
-  $env:DOTNET_AGENT_BUILDX_PATH = "$repo\artifacts\agent-mode\tools\dotnet-buildx.exe"
-  $env:DOTNET_AGENT_TESTX_PATH = "$repo\artifacts\agent-mode\tools\dotnet-testx.exe"
+  $env:PATH = "$repo\artifacts\bin\redist\Release\dotnet;$repo\artifacts\agent-mode\tools;$env:PATH"
   $env:BUILDX_SERVER_EXE = "$repo\artifacts\agent-mode\build-server\11.13.95-preview\buildx-server.exe"
   $env:BUILDX_CACHE_DIR = "$repo\artifacts\agent-mode\cache"
   $env:DOTNET_AGENT_MODE = 'auto'
@@ -249,7 +274,7 @@ Remove-Item -LiteralPath artifacts\agent-mode\tools, artifacts\agent-mode\build-
   artifacts\agent-mode\long-path -Recurse -Force
 ```
 
-### Updating the pinned buildx package
+### Updating the pinned BuildX package
 
 Treat a version change as an explicit compatibility update, not routine demo setup.
 A newer feed version is a candidate, not automatically a supported version.
@@ -371,22 +396,27 @@ Repeat these qualification checks for any subsequent package migration:
 The [dispatcher](../../src/Cli/dotnet/AgentModeBuildxDispatcher.cs) runs at the
 [managed invocation boundary](../../src/Cli/dotnet/CommandInvocation.cs).
 NativeAOT keeps its existing
-[managed build fallback](../../src/Cli/dotnet/Parser.cs); no accelerator implementation
-or new dependencies are added to the native closure.
+[managed fallback](../../src/Cli/dotnet/Parser.cs) for `dotnet build` and project-based
+`dotnet test` (while build-free MTP remains native), and links
+[`ToolCommandAliases`](../../src/Cli/dotnet/Commands/Tool/Execute/ToolCommandAliases.cs)
+into the native closure so explicit `dotnet buildx` and `dotnet testx` aliases also
+defer to managed execution (see
+[NativeAOT design](../../src/Cli/dotnet-aot/DESIGN.md)). No accelerator implementation
+or new package dependencies are added to the native closure.
 Running SDK-side Agent Mode dispatch directly in the native CLI is
 [tracked as follow-up work](#nativeaot-sdk-side-agent-mode-dispatch).
 
 | Process-scoped setting | Effect |
 | --- | --- |
-| `DOTNET_AGENT_BUILDX_PATH` | Optional absolute trusted installed shim or managed assembly. Overrides installed-tool/PATH resolution and on-demand `dnx` acquisition. Invalid explicit paths are errors. |
-| `DOTNET_AGENT_TESTX_PATH` | Equivalent optional override for the TestX tool used by eligible VSTest invocations. |
-| `DOTNET_AGENT_MODE` unset / `auto` | Route eligible builds when the [existing telemetry detector](../../src/Cli/dotnet/Telemetry/LLMEnvironmentDetectorForTelemetry.cs) detects an agent, acquiring the tool if needed. Telemetry upload need not be enabled. |
+| `DOTNET_AGENT_MODE` unset / `auto` | Route eligible builds and qualified VSTest runs when the [existing telemetry detector](../../src/Cli/dotnet/Telemetry/LLMEnvironmentDetectorForTelemetry.cs) detects an agent, acquiring the tool if needed. Telemetry upload need not be enabled. |
 | `DOTNET_AGENT_MODE=on` | Explicit local opt-in, even without a detected agent. Boolean `true` / `1` also work. |
 | `DOTNET_AGENT_MODE=off` | Stock SDK behavior. Boolean `false` / `0` also work. |
-| `DOTNET_AGENT_DISPATCH_BYPASS=1` | Stock behavior in nested SDK invocations; overrides mode validation. |
+| `__DOTNET_AGENT_DISPATCH_BYPASS=1` | **Internal recursion guard (not user-facing):** set by the SDK on launched BuildX/TestX child processes to force stock behavior in nested SDK invocations; overrides mode validation. |
 
-For a different consumer, prepend the custom redist to **that process's** PATH and set
-both the absolute tool path and the scoped `BUILDX_SERVER_EXE` launcher override.
+For a different consumer, prepend the custom redist to **that process's** PATH. To use
+the pinned evaluation profile rather than on-demand `dnx` acquisition, also prepend
+`artifacts\agent-mode\tools` to that process's `PATH` and set the scoped
+`BUILDX_SERVER_EXE` launcher override.
 Preserve normal `global.json` selection: an older pinned SDK
 will not gain this behavior just because another SDK is on PATH. Do not modify the
 consumer's SDK policy without permission.
@@ -433,7 +463,7 @@ fallback invocation.
 
 On activation the CLI emits a short localized runtime message. It pins the package's
 `BUILDX_SDK_PATH` to the already selected SDK, supplies the selected host/root to the
-child, explicitly selects the packaged server mode, and prevents recursive dispatch.
+child, explicitly selects the packaged server mode (`--server`) for BuildX, and prevents recursive dispatch.
 Standard SDK process/reaper infrastructure preserves streams, working directory,
 interruption handling, and the child exit code. A failed accelerator build is **not**
 retried through another engine. Resident-server correctness and broader project/custom
@@ -469,13 +499,14 @@ dotnet --version
 ```
 
 Start the agent from that shell so it inherits the custom SDK/tool environment. Keep
-its normal `dotnet build` commands. Preserve the repository's `global.json`: if it
+its normal `dotnet build` and `dotnet test` commands. Preserve the repository's `global.json`: if it
 selects an older SDK, routing will not be added by changing PATH alone. Confirm that
 the reported version is the custom SDK, and keep the actual agent detection markers;
 use `DOTNET_AGENT_MODE=on` only for an explicitly forced control.
 
 Routing is reported on the console, where the agent can see it in the command result.
-An accelerated invocation prints `Agent mode: using experimental buildx.` at normal
+An accelerated invocation prints `Agent mode: using experimental buildx.` (or `testx`
+for qualified VSTest runs) at normal
 verbosity. When Agent Mode is enabled but declines an incompatible request, stderr
 prints `Agent mode: using the stock SDK (<reason>).` before the original SDK handler
 runs. Stable reason codes such as `unsupported-option:no-dependencies` explain why
@@ -483,27 +514,28 @@ acceleration was not used. Nested bypass invocations do not repeat these notices
 ordinary no-agent/disabled calls stay quiet unless verbosity is raised.
 Query stdout stays machine-readable.
 Explicit property overrides instead produce the clearer
-`Agent mode: buildx skipped due to MSBuild property override; using the stock SDK (msbuild-property-override).`
-without printing the property name/value.
+`Agent mode: <tool> skipped due to MSBuild property override; using the stock SDK (msbuild-property-override).`
+(where `<tool>` is `buildx` or `testx`) without printing the property name/value.
 
 For post-benchmark analysis, attach the console notice and harness-reported exit code
 to the originating tool call, then group stock fallbacks by their parenthesized reason
 code. The codes are not localized; the prototype shell also selects English UI output
 for consistent notice text. Keep routing and success/failure as separate fields:
-buildx can fail, and a stock fallback can succeed. No coverage threshold or
+BuildX/TestX can fail, and a stock fallback can succeed. No coverage threshold or
 representative-command survey is required before handing off the prototype; examine
-fallback frequency after the benchmark. A missing notice is not evidence that buildx
-ran: disabled/no-agent and non-execution paths may be silent.
+fallback frequency after the benchmark. A missing notice is not evidence that BuildX
+or TestX ran: disabled/no-agent and non-execution paths may be silent.
 
-At detailed/diagnostic build verbosity (for example `-v:diag`), stderr also includes
-the exact translated buildx command **only when it is launched**. There is deliberately
-no fictional buildx command for an incompatible request. High-verbosity output can
+At detailed/diagnostic verbosity (for example `-v:diag` or `--diagnostics`), stderr also includes
+the exact translated `buildx` or `testx` command (`Agent mode <tool> command: ...`)
+**only when it is launched**. There is deliberately
+no fictional `buildx`/`testx` command for an incompatible request. High-verbosity output can
 contain property values/secrets; do not enable/share it indiscriminately.
 
 The SDK writes no separate Agent Mode routing files. For later evaluation, use the
 agent/harness's captured stdout, stderr, and exit code. The prototype's own `Verify`
 script still retains its test logs/results; those are not SDK runtime logging.
-A buildx notice means the real client was selected, not proof of resident engine use
+A BuildX/TestX notice means the real client was selected, not proof of resident engine use
 or a performance gain: the package's own output may show an internal stock build,
 a no-op, or resident execution.
 
@@ -518,7 +550,7 @@ an agent marker or force mode `on` for this check.
 The earlier BuildX-only profile was exercised with Copilot CLI 1.0.105. Its shell tool set
 `COPILOT_CLI=1`, which the [shared detector](../../src/Cli/dotnet/Telemetry/LLMEnvironmentDetectorForTelemetry.cs)
 already recognizes. With inherited agent markers cleared, the non-agent control stayed
-stock, while the actual CLI agent's ordinary `dotnet build` calls used buildx.
+stock, while the actual CLI agent's ordinary `dotnet build` calls used BuildX.
 For a smoke test, ask the agent to build and execute a small application, repeat without
 edits, change a printed literal, and rebuild and execute it again. Require actual output
 changes and unchanged assembly hash/timestamp for the no-op case, not just a successful
@@ -530,6 +562,40 @@ local transcript for evidence; this exercise is not a performance benchmark.
 
 This checklist tracks prototype integration work, not the full Agent Mode roadmap
 or a committed delivery schedule.
+
+### Per-repository configuration (`.config/agent-mode.json`)
+
+**Status:** proposed design; not yet implemented.
+
+`.config/dotnet-tools.json` is intentionally scoped to pinning .NET tool package
+versions. As Agent Mode grows beyond BuildX/TestX (for example, Roslyn compiler
+caching, terminal-logger adjustments, or future accelerators), repositories need a
+checked-in way to opt out of Agent Mode entirely or disable specific optimizations
+without requiring every contributor or agent harness to set environment variables.
+
+Proposed separation and contract:
+
+- **File location and discovery:** `.config/agent-mode.json` (next to
+  `.config/dotnet-tools.json`), discovered by walking up from the working directory
+  with `isRoot` termination, or potentially a section in `global.json`. Keeping it in
+  `.config/agent-mode.json` avoids coupling Agent Mode policy to the native muxer's
+  `global.json` SDK-selection parser.
+- **Schema scope:** Top-level repo policy (e.g., `"mode": "auto" | "off"`, or
+  `"enabled": true | false`) plus per-optimization switches (e.g., `buildx`, `testx`,
+  `roslynCompilerCache`, `terminalLogger`) so a repo can keep Agent Mode on while
+  disabling one incompatible optimization. Keep tool-package version pinning in
+  `.config/dotnet-tools.json` rather than duplicating NuGet version logic.
+- **Precedence:** The internal `__DOTNET_AGENT_DISPATCH_BYPASS=1` recursion guard and explicit environment overrides
+  (`DOTNET_AGENT_MODE=off` / `on`) take precedence over repo configuration; repo
+  configuration overrides SDK defaults (`auto`). A repo file should be able to narrow
+  or disable optimizations, not force-enable Agent Mode when `DOTNET_AGENT_MODE=off`
+  is set or outside a detected agent session unless explicitly desired.
+- **NativeAOT readiness:** Use a small, flat schema with source-generated
+  `System.Text.Json` serialization so both managed and future NativeAOT dispatch can
+  read it cheaply without reflection.
+- **Diagnostics:** Emit a distinct stock-fallback reason code (such as `repo-disabled`
+  or `repo-optimization-disabled`) when repo configuration declines an optimization,
+  and validate unknown/malformed JSON clearly rather than failing silently.
 
 ### Roslyn compiler-cache opt-in
 
@@ -558,10 +624,10 @@ Recommended implementation sequence:
    Roslyn's feature/path/metadata recipe in the CLI. Keep the existing BuildX package
    pin unchanged.
 2. **Make caching a separate Agent Mode capability.** Reuse the telemetry detector and
-   explicit Agent Mode enable/disable policy, but do not require buildx provisioning,
+   explicit Agent Mode enable/disable policy, but do not require BuildX provisioning,
    argument eligibility, or a successful redirection. The default should reach both
    ordinary MSBuild compilation (including build preparation in `run`/`test`) and the
-   buildx path. This does not require redirecting `dotnet test` itself. Dispatch
+   BuildX path. This does not require redirecting `dotnet test` itself. Dispatch
    recursion bypass must suppress re-dispatch, not clear inherited compiler-cache
    settings.
 3. **Use Roslyn's umbrella property, not raw user-property rewriting.** Apply a scoped
@@ -569,24 +635,24 @@ Recommended implementation sequence:
    without overwriting an explicit environment/project/CLI opt-out. An environment
    default is one supported transport and allows normal project/MSBuild precedence;
    verify that every in-process and resident evaluation sees the intended value.
-   Do not route a caller's arbitrary `-p:` overrides to buildx. Reuse/audit the existing
+   Do not route a caller's arbitrary `-p:` overrides to BuildX. Reuse/audit the existing
    [LLM build-adjustment hook](../../src/Cli/dotnet/Commands/Run/CommonRunHelpers.cs)
-   for stock paths, while accounting for buildx bypassing that hook.
+   for stock paths, while accounting for BuildX bypassing that hook.
 4. **Separate cache/server identities.** Start with a trusted, per-user cache outside
    worktrees so equivalent compilations in fresh worktrees can reuse it. Respect
    explicit Roslyn cache-location features and `ROSLYN_CACHE_PATH`. Set no low-level
    path variable while caching is off: Roslyn can use that variable to enable caching
-   independently of the umbrella property. Stop/restart the owned buildx/compiler
-   processes when switching profiles, and isolate buildx cache/provenance state across
-   cache-on/off or toolchain changes; the pinned buildx package's environment-identity
+   independently of the umbrella property. Stop/restart the owned BuildX/compiler
+   processes when switching profiles, and isolate BuildX cache/provenance state across
+   cache-on/off or toolchain changes; the pinned BuildX package's environment-identity
    limitations make late ambient mutation unsafe.
 5. **Prove use and correctness, then expose the profile.** Test C# and VB cache stores
    and actual hits across two real source-controlled worktrees, including after a
    compiler-server restart. Verify DLL/PDB/reference/XML outputs, source/define/
    reference/analyzer/generator edits, failures, explicit opt-outs, no-agent controls,
-   and stock fallback plus resident buildx execution. Respect
+   and stock fallback plus resident BuildX execution. Respect
    `UseSharedCompilation=false`; unavailable compiler-server caching is not a cache hit.
-   A same-worktree buildx/MSBuild no-op is also not a Roslyn cache hit.
+   A same-worktree BuildX/MSBuild no-op is also not a Roslyn cache hit.
 
 **Upstream correctness qualification:** the linked Roslyn revision documented that
 cached successful compilations did not replay warnings/other diagnostics. Re-run the
@@ -597,7 +663,7 @@ benchmark profile with that limitation disclosed, not a claim of diagnostic pari
 The opt-in's Source Link/versioning changes also need to be accepted and documented;
 custom repository versioning may still prevent cross-worktree hits.
 
-For measurement, compare stock/buildx with Roslyn caching off/on as separate axes.
+For measurement, compare stock/BuildX with Roslyn caching off/on as separate axes.
 Keep metadata normalization constant when attributing cache speedups. Prove hit/miss
 with compiler-server evidence (documented cache statistics/events), and summarize
 requested versus effective caching on the console rather than adding an SDK disk
@@ -655,12 +721,14 @@ the default when the native CLI is available and enabled; this is not a claim th
 every installed SDK version/platform ships it.
 
 The target final state is native SDK-side dispatch for eligible agent builds,
-with managed fallback retained for unsupported shapes and first-run work that needs
-it. No intrinsic AOT incompatibility in agent detection or process launching has
-been established. The known gaps are the unlinked dispatcher, the MSBuild-dependent
-discovery utility, and missing original-argument/host-context plumbing described
-below; a clean native publish and execution proof are still required. This does
-not require compiling the MSBuild engine with AOT.
+with managed fallback retained for unsupported shapes, cold package acquisition,
+and first-run work that needs it. No intrinsic AOT incompatibility in agent
+detection or process launching has been established. The known gaps are the
+unlinked dispatcher, the MSBuild-dependent discovery utility, missing
+original-argument/host-context plumbing, and managed-only `ToolExecuteCommand`
+(`dnx`) acquisition when no installed or `PATH` tool resolves; a clean
+native publish and execution proof are still required. This does not require
+compiling the MSBuild engine with AOT.
 
 This SDK-only option is distinct from loading the BuildX engine into the SDK or
 the generated native apphost used by this demo. It would leave the external
@@ -680,6 +748,17 @@ independently or together.
   whose source file also contains MSBuild-dependent test logic and is excluded from
   [AotSourceFiles.props](../../src/Cli/dotnet-aot/AotSourceFiles.props). Extract/reuse
   the pure discovery helper if needed rather than importing that whole utility.
+- [ ] Stage tool resolution and launch in AOT:
+  1. Share an AOT-safe context configurator (using `SdkPaths.SdkDirectory` and the host
+     path) and `GetSubArgumentsWithResponseFiles` in `TryInvokeExternalCommand` so
+     already-resolved/installed `dotnet-buildx`/`dotnet-testx` aliases launch directly
+     from AOT, deferring to managed only when resolution misses.
+  2. For one-shot `dnx` tools, either add a narrow read-only AOT cache lookup for
+     already-downloaded packages (falling back to managed for cold installs and feed
+     probes) or AOT-qualify `ToolExecuteCommand`/`ToolPackageDownloader` (migrating
+     `PortableRuntimeIdentifierGraph.json` lookup from `AppContext.BaseDirectory` to
+     `SdkPaths.SdkDirectory` and auditing `NuGet.ProjectModel`/trim safety and size
+     impact).
 - [ ] Wire original arguments and authoritative host/selected-SDK context through the
   native entry point. Preserve eligibility, opt-out, recursion bypass, working
   directory, streams, errors, exit codes, and cancellation. Unsupported or
@@ -702,7 +781,7 @@ example name is not a settled public contract.
 
 Consider a separately serviced tool such as `dotnet-agent-mode build`, invoked by the
 SDK rather than learned or explicitly selected by the agent. The user's entry point
-would remain ordinary `dotnet build`. The tool could provide a home for buildx and
+would remain ordinary `dotnet build`. The tool could provide a home for BuildX and
 future toolchain integrations without moving those implementations into the SDK.
 
 For the build integration, assess compiling the BuildX **client** into this tool
@@ -716,7 +795,7 @@ This is not dynamically loading an arbitrary managed client DLL into a native bi
   argument semantics, eligibility, opt-out, recursion protection, cancellation, and
   exit-code handling. Keep `dotnet-agent-mode build` an internal delegation path,
   not a requirement for models or users to issue a new verb.
-- [ ] Compare delegation to an existing buildx executable with build-time composition
+- [ ] Compare delegation to an existing `buildx` executable with build-time composition
   of its client into the native Agent Mode tool. Identify the client API/refactoring,
   trim/AOT compatibility, dependency, and binary-size work required. A wrapper that
   merely starts the managed client still pays its startup cost.

@@ -215,13 +215,31 @@ unchanged validated cache; other shorthand shapes defer. The native path also su
 
 **BuildX/TestX aliases** — Explicit `dotnet buildx` and `dotnet testx` invocations
 defer to managed execution before native first-run handling or external-command
-launch, even if an installed/PATH tool resolves. The shared alias helper is linked
-into the native closure, but acquisition and execution remain managed-owned so both
-entry modes apply identical response-file expansion, selected SDK/host context and
-recursion protection. This does not depend on Agent Mode being enabled.
+launch, even if an installed/PATH tool resolves. This does not depend on Agent Mode
+being enabled. Two current Native AOT restrictions drive this deferral:
+
+1. **`ToolExecuteCommand` (`dotnet tool exec` / `dnx`) is not in the AOT closure.**
+   [`AotSourceFiles.props`](AotSourceFiles.props) currently links only local
+   `tool list`/`uninstall`, `tool run`, and `tool search`; `tool execute` and `dnx`
+   fall back to the managed CLI. Bringing `ToolExecuteCommand` into AOT would require
+   linking and AOT-qualifying `ToolPackageDownloader` and `ToolPackageRestorer`
+   (which pull in `NuGet.ProjectModel`/`NuGet.RuntimeModel` and
+   `Microsoft.TemplateEngine.Utils`, and resolve `PortableRuntimeIdentifierGraph.json`
+   from `AppContext.BaseDirectory` instead of `SdkPaths.SdkDirectory`), plus auditing
+   the resulting native-library size impact.
+2. **External-command launch parity for already-resolved tools.** Even when
+   `dotnet-buildx` or `dotnet-testx` is already installed or on `PATH`,
+   `TryInvokeExternalCommand` does not apply `GetSubArgumentsWithResponseFiles` or
+   `AgentModeBuildxDispatcher.ConfigureCommand` (`BUILDX_SDK_PATH`, `DOTNET_HOST_PATH`,
+   `DOTNET_ROOT`, host-first `PATH`, and `__DOTNET_AGENT_DISPATCH_BYPASS=1`). Deferring
+   keeps acquisition and execution under one managed owner.
+
 Transparent Agent Mode build and qualified VSTest redirects use the existing managed
 command fallback. Build-free MTP orchestration retains its native path; this is not
-a native BuildX/TestX dispatch fast path.
+a native BuildX/TestX dispatch fast path. Staged follow-up work for native alias
+launch, cached one-shot/`ToolExecuteCommand` AOT support, and native Agent Mode
+dispatch is tracked in
+[NativeAOT SDK-side Agent Mode dispatch](../../../documentation/project-docs/agent-mode.md#nativeaot-sdk-side-agent-mode-dispatch).
 
 **No-build file launch** — `AotRunCommand` handles explicit `--file` and positional
 `dotnet run <path> --no-build` when the prior cache records a synthetic CSC build. Positional discovery runs natively

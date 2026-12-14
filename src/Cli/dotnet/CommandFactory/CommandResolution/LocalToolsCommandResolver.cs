@@ -85,8 +85,9 @@ internal class LocalToolsCommandResolver(
         {
             if (!_fileSystem.File.Exists(toolCommand.Executable.Value))
             {
-                throw new GracefulException(string.Format(CliStrings.NeedRunToolRestore,
-                    toolCommandName.ToString()));
+                throw new LocalToolNeedsRestoreException(
+                    toolManifestPackage.PackageId,
+                    string.Format(CliStrings.NeedRunToolRestore, toolCommandName.ToString()));
             }
 
             return ToolCommandSpecCreator.CreateToolCommandSpec(toolCommand.Name.Value, toolCommand.Executable.Value, toolCommand.Runner,
@@ -94,8 +95,15 @@ internal class LocalToolsCommandResolver(
         }
         else
         {
-            throw new GracefulException(string.Format(CliStrings.NeedRunToolRestore,
-                    toolCommandName.ToString()));
+            throw new LocalToolNeedsRestoreException(
+                toolManifestPackage.PackageId,
+                string.Format(CliStrings.NeedRunToolRestore, toolCommandName.ToString()));
         }
     }
+}
+
+internal sealed class LocalToolNeedsRestoreException(PackageId packageId, string message)
+    : GracefulException(message)
+{
+    public PackageId PackageId { get; } = packageId;
 }

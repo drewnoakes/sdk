@@ -10,6 +10,7 @@ using Microsoft.DotNet.Cli.CommandFactory;
 using Microsoft.DotNet.Cli.CommandFactory.CommandResolution;
 using Microsoft.DotNet.Cli.Commands.Tool.Execute;
 using Microsoft.DotNet.Cli.Telemetry;
+using Microsoft.DotNet.Cli.ToolPackage;
 using Microsoft.DotNet.Cli.Utils.Extensions;
 using Microsoft.DotNet.ProjectTools;
 using Microsoft.DotNet.Utilities;
@@ -198,11 +199,21 @@ public class Program
         using (var lookupActivity = Activities.Source.StartActivity("lookup-external-command"))
         {
             lookupActivity?.AddTag("command.name", commandName);
-            resolvedCommandSpec = CommandResolver.TryResolveCommandSpec(
-                new DefaultCommandResolverPolicy(),
-                commandName,
-                toolAlias ? parseResult.GetSubArgumentsWithResponseFiles(args) : args.GetSubArguments(),
-                FrameworkConstants.CommonFrameworks.NetStandardApp15);
+            try
+            {
+                resolvedCommandSpec = CommandResolver.TryResolveCommandSpec(
+                    new DefaultCommandResolverPolicy(),
+                    commandName,
+                    toolAlias ? parseResult.GetSubArgumentsWithResponseFiles(args) : args.GetSubArguments(),
+                    FrameworkConstants.CommonFrameworks.NetStandardApp15);
+            }
+            catch (LocalToolNeedsRestoreException error) when (toolAlias &&
+                ToolCommandAliases.GetPackageId(parseResult.GetValue(Parser.RootCommand.DotnetSubCommand)) is { } aliasPackageId &&
+                error.PackageId.Equals(new PackageId(aliasPackageId)))
+            {
+                // Hand off unrestored local-manifest alias pins to ToolExecuteCommand so it can
+                // restore and run the pinned version (or fall back to stock on restore failure).
+            }
         }
 
         if (resolvedCommandSpec is null && TryRunFileBasedApp(parseResult) is { } fileBasedAppExitCode)

@@ -69,12 +69,12 @@ public class ToolCommandAliasesTests : SdkTest
         if (OperatingSystem.IsWindows())
         {
             File.WriteAllText(Path.Combine(directory, $"dotnet-{alias}.cmd"),
-                "@echo off\r\nif not \"%DOTNET_AGENT_DISPATCH_BYPASS%\"==\"1\" exit /b 31\r\necho installed-tool %*\r\necho sdk=%BUILDX_SDK_PATH%\r\nexit /b 37\r\n");
+                "@echo off\r\nif not \"%__DOTNET_AGENT_DISPATCH_BYPASS%\"==\"1\" exit /b 31\r\necho installed-tool %*\r\necho sdk=%BUILDX_SDK_PATH%\r\nexit /b 37\r\n");
         }
         else
         {
             string path = Path.Combine(directory, $"dotnet-{alias}");
-            File.WriteAllText(path, "#!/bin/sh\n[ \"$DOTNET_AGENT_DISPATCH_BYPASS\" = 1 ] || exit 31\nprintf 'installed-tool %s\\n' \"$*\"\nprintf 'sdk=%s\\n' \"$BUILDX_SDK_PATH\"\nexit 37\n");
+            File.WriteAllText(path, "#!/bin/sh\n[ \"$__DOTNET_AGENT_DISPATCH_BYPASS\" = 1 ] || exit 31\nprintf 'installed-tool %s\\n' \"$*\"\nprintf 'sdk=%s\\n' \"$BUILDX_SDK_PATH\"\nexit 37\n");
             File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         }
 

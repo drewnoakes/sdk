@@ -12,13 +12,13 @@ license: MIT
 This is a Windows/PowerShell 7 pinned qualification profile. The SDK also supports
 normal in-process `dnx` acquisition; this profile deliberately selects explicit
 internal-package versions instead. Read the
-[Agent Mode overview and buildx integration guide](../../../documentation/project-docs/agent-mode.md#buildx-integration).
+[Agent Mode overview and BuildX integration guide](../../../documentation/project-docs/agent-mode.md#buildx-integration).
 Mac demo enablement is tracked in the guide's
 [cross-platform follow-up checklist](../../../documentation/project-docs/agent-mode.md#cross-platform-demo-setup-macos-first);
 do not remove the platform guard without completing the port and real-platform checks.
 Roslyn compiler caching is not enabled by this setup yet; its
 [integration strategy and qualification gates](../../../documentation/project-docs/agent-mode.md#roslyn-compiler-cache-opt-in)
-are tracked separately from buildx routing.
+are tracked separately from BuildX routing.
 
 1. From the root of your `dotnet/sdk` checkout on Windows (a regular clone or Git worktree), run
    `pwsh -NoProfile -File .agents\skills\agent-mode-buildx\scripts\Prototype.ps1 Setup`.

@@ -70,13 +70,15 @@ internal sealed class ToolExecuteCommand : CommandBase<ToolExecuteCommandDefinit
             _parseResult.GetValue(Definition.PrereleaseOption));
 
         PackageId packageId = new PackageId(_packageToolIdentityArgument.Id);
+        bool explicitVersionSpecified = _packageToolIdentityArgument.VersionRange is not null
+            || !string.IsNullOrEmpty(_parseResult.GetValue(Definition.VersionOption));
 
         using var toolLocationActivity = Activities.Source.StartActivity("find-tool");
         toolLocationActivity?.SetTag("tool.package.id", packageId.ToString());
         toolLocationActivity?.SetTag("tool.package.version", versionRange?.ToString() ?? "latest");
 
-        //  Look in local tools manifest first, but only if version is not specified
-        if (versionRange == null)
+        //  Look in local tools manifest first, unless an explicit version was specified
+        if (!explicitVersionSpecified)
         {
             var localToolsResolverCache = new LocalToolsResolverCache();
 
@@ -94,13 +96,28 @@ internal sealed class ToolExecuteCommand : CommandBase<ToolExecuteCommandDefinit
                     localToolsResolverCache,
                     new FileSystemWrapper());
 
-                var restoreResult = await toolPackageRestorer.InstallPackageAsync(
-                    toolManifestPackage,
-                    _configFile == null ? null : new FilePath(_configFile),
-                    cancellationToken);
+                ToolRestoreCommand.ToolRestoreResult restoreResult;
+                try
+                {
+                    restoreResult = await toolPackageRestorer.InstallPackageAsync(
+                        toolManifestPackage,
+                        _configFile == null ? null : new FilePath(_configFile),
+                        cancellationToken);
+                }
+                catch (Exception error) when (acquisitionFailureHandler is not null &&
+                    !cancellationToken.IsCancellationRequested && IsAcquisitionFailure(error))
+                {
+                    return acquisitionFailureHandler(error);
+                }
 
+                cancellationToken.ThrowIfCancellationRequested();
                 if (!restoreResult.IsSuccess)
                 {
+                    if (acquisitionFailureHandler is not null)
+                    {
+                        return acquisitionFailureHandler(new ToolPackageException(restoreResult.Message));
+                    }
+
                     Reporter.Error.WriteLine(restoreResult.Message.Red());
                     return 1;
                 }
@@ -155,46 +172,62 @@ internal sealed class ToolExecuteCommand : CommandBase<ToolExecuteCommandDefinit
     internal async Task<IToolPackage> AcquireToolAsync(
         PackageId packageId, VersionRange? versionRange, CancellationToken cancellationToken)
     {
-        cancellationToken.ThrowIfCancellationRequested();
         var packageLocation = new PackageLocation(
                 nugetConfig: _configFile != null ? new(_configFile) : null,
                 sourceFeedOverrides: _sources,
                 additionalFeeds: _addSource);
 
         VersionRange effectiveVersionRange = versionRange ?? VersionRange.Parse("*");
-        (NuGetVersion version, PackageSource source) resolved;
-        if (!_restoreActionConfig.NoCache && _toolPackageDownloader.TryGetBestDownloadedTool(
-            packageId, effectiveVersionRange, targetFramework: null, _verbosity, out IToolPackage? cachedTool))
+        IToolPackage? toolPackage = null;
+        PackageSource? packageSource = null;
+        NuGetVersion? bestVersion = null;
+
+        if (!_restoreActionConfig.NoCache &&
+            _toolPackageDownloader.TryGetBestDownloadedTool(
+                packageId,
+                effectiveVersionRange,
+                targetFramework: null,
+                verbosity: _verbosity,
+                out IToolPackage? cachedToolPackage))
         {
             if (IsExactVersion(effectiveVersionRange))
             {
-                return cachedTool;
+                toolPackage = cachedToolPackage;
             }
-
-            var available = await ProbeFeedsForBestVersionAsync(
-                _toolPackageDownloader, packageLocation, packageId, effectiveVersionRange,
-                cachedTool.Version, _verbosity, _restoreActionConfig, cancellationToken,
-                GetFeedTimeoutMilliseconds()).ConfigureAwait(false);
-            cancellationToken.ThrowIfCancellationRequested();
-            if (available is not { } found || found.version <= cachedTool.Version)
+            else
             {
-                return cachedTool;
+                (bestVersion, packageSource) = await ProbeFeedsForBestVersionAsync(
+                    _toolPackageDownloader,
+                    packageLocation,
+                    packageId,
+                    effectiveVersionRange,
+                    cachedToolPackage.Version,
+                    _verbosity,
+                    _restoreActionConfig,
+                    cancellationToken);
+
+                if (bestVersion is null || bestVersion <= cachedToolPackage.Version)
+                {
+                    toolPackage = cachedToolPackage;
+                }
             }
-            resolved = found;
         }
-        else
+
+        if (toolPackage is null && bestVersion is null)
         {
-            resolved = await _toolPackageDownloader.GetNuGetVersionAsync(
-                packageLocation, packageId, _verbosity, effectiveVersionRange,
-                _restoreActionConfig, cancellationToken).ConfigureAwait(false);
+            (bestVersion, packageSource) = await _toolPackageDownloader.GetNuGetVersionAsync(
+                packageLocation,
+                packageId,
+                _verbosity,
+                effectiveVersionRange,
+                _restoreActionConfig,
+                cancellationToken);
         }
-        cancellationToken.ThrowIfCancellationRequested();
-        var (bestVersion, packageSource) = resolved;
 
         //  TargetFramework is null, which means to use the current framework.  Global tools can override the target framework to use (or select assets for),
         //  but we don't support this for local or one-shot tools.
-        if (!_toolPackageDownloader.TryGetDownloadedTool(packageId, bestVersion, targetFramework: null, verbosity: _verbosity,
-            out IToolPackage? toolPackage))
+        if (toolPackage is null &&
+            !_toolPackageDownloader.TryGetDownloadedTool(packageId, bestVersion!, targetFramework: null, verbosity: _verbosity, out toolPackage))
         {
             //  We've already determined which source we will use and will use it to download the package.
             //  So set the package location here to override the source feeds to just the source we already resolved to.
@@ -204,14 +237,14 @@ internal sealed class ToolExecuteCommand : CommandBase<ToolExecuteCommandDefinit
                 nugetConfig: _configFile != null ? new(_configFile) : null,
                 sourceFeedOverrides: _sources,
                 additionalFeeds: _addSource,
-                packageSourceOverrides: [packageSource]);
+                packageSourceOverrides: [packageSource!]);
 
             toolPackage = _toolPackageDownloader.InstallPackage(
                 downloadPackageLocation,
                 packageId: packageId,
                 cancellationToken: cancellationToken,
                 verbosity: _verbosity,
-                versionRange: new VersionRange(bestVersion, true, bestVersion, true),
+                versionRange: new VersionRange(bestVersion!, true, bestVersion!, true),
                 isGlobalToolRollForward: false,
                 restoreActionConfig: _restoreActionConfig);
         }
@@ -219,51 +252,56 @@ internal sealed class ToolExecuteCommand : CommandBase<ToolExecuteCommandDefinit
         return toolPackage;
     }
 
-    internal static async Task<(NuGetVersion version, PackageSource source)?> ProbeFeedsForBestVersionAsync(
-        IToolPackageDownloader downloader, PackageLocation packageLocation, PackageId packageId,
-        VersionRange versionRange, NuGetVersion cachedVersion, VerbosityOptions verbosity,
-        RestoreActionConfig restoreActionConfig, CancellationToken cancellationToken,
-        int timeoutMilliseconds = DefaultFeedTimeoutMilliseconds)
+    internal static async Task<(NuGetVersion? version, PackageSource? source)> ProbeFeedsForBestVersionAsync(
+        IToolPackageDownloader toolPackageDownloader,
+        PackageLocation packageLocation,
+        PackageId packageId,
+        VersionRange versionRange,
+        NuGetVersion cachedVersion,
+        VerbosityOptions verbosity,
+        RestoreActionConfig restoreActionConfig,
+        CancellationToken cancellationToken)
     {
-        using var timeout = new CancellationTokenSource(timeoutMilliseconds);
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
+        using var timeoutTokenSource = new CancellationTokenSource(GetFeedTimeoutMilliseconds());
+        using var linkedTokenSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutTokenSource.Token);
+
         try
         {
-            var result = await downloader.GetNuGetVersionAsync(
-                packageLocation, packageId, verbosity, versionRange, restoreActionConfig, linked.Token).ConfigureAwait(false);
-            cancellationToken.ThrowIfCancellationRequested();
-            return result;
+            return await toolPackageDownloader.GetNuGetVersionAsync(
+                packageLocation,
+                packageId,
+                verbosity,
+                versionRange,
+                restoreActionConfig,
+                linkedTokenSource.Token);
         }
-        catch (Exception error) when (timeout.IsCancellationRequested &&
-            !cancellationToken.IsCancellationRequested && ContainsCancellation(error))
+        catch (OperationCanceledException) when (timeoutTokenSource.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
-            Reporter.Verbose.WriteLine(string.Format(CliCommandStrings.ToolExecuteCachedToolFeedProbeTimedOut,
-                packageId, cachedVersion, timeoutMilliseconds));
-            return null;
+            return (cachedVersion, null);
         }
-        catch (Exception error) when (!cancellationToken.IsCancellationRequested &&
-            !ContainsCancellation(error) && IsFeedProbeFailure(error))
+        catch (Exception e) when (!cancellationToken.IsCancellationRequested && IsFeedProbeFailure(e))
         {
-            Reporter.Verbose.WriteLine(string.Format(CliCommandStrings.ToolExecuteCachedToolFeedProbeFailed,
-                packageId, cachedVersion, error.Message.Split('\n', 2)[0].Trim()));
-            return null;
+            return (cachedVersion, null);
         }
     }
 
     internal static int GetFeedTimeoutMilliseconds()
-        => int.TryParse(Environment.GetEnvironmentVariable(FeedTimeoutEnvironmentVariableName), out int timeout) && timeout > 0
-            ? timeout : DefaultFeedTimeoutMilliseconds;
+        => int.TryParse(
+                Environment.GetEnvironmentVariable(FeedTimeoutEnvironmentVariableName),
+                out int timeoutMilliseconds) &&
+            timeoutMilliseconds > 0
+                ? timeoutMilliseconds
+                : DefaultFeedTimeoutMilliseconds;
 
-    private static bool IsExactVersion(VersionRange range)
-        => range.HasLowerAndUpperBounds && range.IsMinInclusive && range.IsMaxInclusive &&
-            range.MinVersion == range.MaxVersion;
+    private static bool IsExactVersion(VersionRange versionRange)
+        => versionRange.HasLowerAndUpperBounds &&
+           versionRange.MinVersion == versionRange.MaxVersion &&
+           versionRange.IsMinInclusive &&
+           versionRange.IsMaxInclusive;
 
-    private static bool ContainsCancellation(Exception error)
-        => error is OperationCanceledException || error.InnerException is not null && ContainsCancellation(error.InnerException);
-
-    private static bool IsFeedProbeFailure(Exception error)
-        => error is NuGetPackageNotFoundException or FatalProtocolException or HttpRequestException ||
-            error.InnerException is not null && IsFeedProbeFailure(error.InnerException);
+    private static bool IsFeedProbeFailure(Exception exception)
+        => exception is NuGetPackageNotFoundException or FatalProtocolException or HttpRequestException ||
+           exception.InnerException is not null && IsFeedProbeFailure(exception.InnerException);
 
     private static bool IsAcquisitionFailure(Exception error)
     {
@@ -279,5 +317,4 @@ internal sealed class ToolExecuteCommand : CommandBase<ToolExecuteCommandDefinit
         }
         return acquisitionFailure;
     }
-
 }

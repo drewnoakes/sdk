@@ -1,6 +1,7 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
+using System.Diagnostics;
 using Microsoft.DotNet.Cli.Utils;
 using Moq;
 
@@ -10,22 +11,20 @@ namespace Microsoft.DotNet.Cli;
 public class AgentModeBuildxTests : SdkTest
 {
     [TestMethod]
-    [DataRow(null, true, true, true)]
-    [DataRow("auto", true, true, true)]
-    [DataRow(null, false, true, false)]
-    [DataRow("auto", true, false, true)]
-    [DataRow("off", true, true, false)]
-    [DataRow("FALSE", true, true, false)]
-    [DataRow("0", true, true, false)]
-    [DataRow("on", false, false, true)]
-    [DataRow("TRUE", false, true, true)]
-    [DataRow("1", false, true, true)]
-    public void EnablementUsesTheSharedDetector(string? mode, bool detected, bool provisioned, bool expected)
+    [DataRow(null, true, true)]
+    [DataRow("auto", true, true)]
+    [DataRow(null, false, false)]
+    [DataRow("off", true, false)]
+    [DataRow("FALSE", true, false)]
+    [DataRow("0", true, false)]
+    [DataRow("on", false, true)]
+    [DataRow("TRUE", false, true)]
+    [DataRow("1", false, true)]
+    public void EnablementUsesTheSharedDetector(string? mode, bool detected, bool expected)
     {
         string? GetEnvironmentVariable(string name) => name switch
         {
             AgentModeBuildxDispatcher.ModeVariable => mode,
-            AgentModeBuildxDispatcher.BuildxPathVariable => provisioned ? "provisioned" : null,
             _ => null
         };
         ILLMEnvironmentDetector detector = Mock.Of<ILLMEnvironmentDetector>(d => d.IsLLMEnvironment() == detected);
@@ -284,40 +283,24 @@ public class AgentModeBuildxTests : SdkTest
     }
 
     [TestMethod]
-    [DataRow("buildx.dll", true)]
-    [DataRow("buildx.exe", false)]
     [ResourceLock(WellKnownResources.CurrentDirectory)]
-    public void PinsTheSelectedSdkAndPreventsRecursiveDispatch(string fileName, bool managed)
+    public void PinsTheSelectedSdkAndPreventsRecursiveDispatch()
     {
-        string directory = TestAssetsManager.CreateTestDirectory(identifier: fileName).Path;
-        string executable = Path.Combine(directory, fileName);
-        File.WriteAllText(executable, "");
+        string directory = TestAssetsManager.CreateTestDirectory().Path;
         string host = SdkTestContext.Current.ToolsetUnderTest.DotNetHostPath;
         string sdk = Path.Combine(directory, "sdk");
-        string[] arguments = ["App with spaces.csproj", "--server", "-p:Example=hello world"];
+        ProcessStartInfo startInfo = new("dotnet-buildx");
+        startInfo.Environment["DOTNET_ROOT_X64"] = "stale-root";
 
-        var startInfo = AgentModeBuildxDispatcher.CreateStartInfo(executable, arguments, host, sdk);
+        AgentModeBuildxDispatcher.ConfigureStartInfo(startInfo, host, sdk);
 
-        startInfo.FileName.Should().Be(managed ? host : executable);
-        startInfo.ArgumentList.Should().Equal(managed ? [executable, .. arguments] : arguments);
-        startInfo.UseShellExecute.Should().BeFalse();
         startInfo.WorkingDirectory.Should().Be(Environment.CurrentDirectory);
         startInfo.Environment[AgentModeBuildxDispatcher.BypassVariable].Should().Be("1");
         startInfo.Environment["BUILDX_SDK_PATH"].Should().Be(sdk);
         startInfo.Environment["DOTNET_HOST_PATH"].Should().Be(host);
         startInfo.Environment["DOTNET_ROOT"].Should().Be(Path.GetDirectoryName(host));
+        startInfo.Environment.ContainsKey("DOTNET_ROOT_X64").Should().BeFalse();
         startInfo.Environment["PATH"].Should().StartWith(Path.GetDirectoryName(host) + Path.PathSeparator);
-    }
-
-    [TestMethod]
-    public void RejectsUnprovisionedOrRecursiveExecutables()
-    {
-        string host = SdkTestContext.Current.ToolsetUnderTest.DotNetHostPath;
-        foreach (string? path in new[] { null, "relative.exe", Path.Combine(Path.GetDirectoryName(host)!, "missing.exe"), host })
-        {
-            Action create = () => AgentModeBuildxDispatcher.CreateStartInfo(path, [], host, Path.GetDirectoryName(host)!);
-            create.Should().Throw<GracefulException>();
-        }
     }
 
     [TestMethod]
@@ -330,26 +313,25 @@ public class AgentModeBuildxTests : SdkTest
         var asset = TestAssetsManager.CopyTestAsset("TestAppSimple", identifier: aot + verbosity).WithSource();
         File.WriteAllText(Path.Combine(asset.Path, "Program.cs"), """
             System.Console.WriteLine("buildx-probe");
-            System.Console.WriteLine(System.Environment.GetEnvironmentVariable("DOTNET_AGENT_DISPATCH_BYPASS"));
+            System.Console.WriteLine(System.Environment.GetEnvironmentVariable("__DOTNET_AGENT_DISPATCH_BYPASS"));
             System.Console.WriteLine(System.Environment.GetEnvironmentVariable("BUILDX_SDK_PATH"));
             System.Console.WriteLine(System.Environment.CurrentDirectory);
             foreach (string argument in args) System.Console.WriteLine(argument);
             return 37;
             """);
+        string toolsDirectory = Directory.CreateDirectory(Path.Combine(asset.Path, "tools")).FullName;
         new DotnetBuildCommand(Log, asset.Path)
             .WithEnvironmentVariable(AgentModeBuildxDispatcher.ModeVariable, "off")
-            .Execute("-c", "Debug").Should().Pass();
-        string probe = Path.Combine(
-            OutputPathCalculator.FromProject(asset.Path).GetOutputDirectory(configuration: "Debug"), "TestAppSimple.dll");
+            .Execute("-c", "Debug", "-o", toolsDirectory, "-p:AssemblyName=dotnet-buildx").Should().Pass();
 
         var result = new DotnetCommand(Log)
             .WithWorkingDirectory(asset.Path)
+            .WithEnvironmentVariable("PATH", toolsDirectory + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH"))
             .WithEnvironmentVariable("DOTNET_CLI_ENABLEAOT", aot.ToString())
             .WithEnvironmentVariable("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
             .WithEnvironmentVariable("AI_AGENT", "github_copilot_app_agent")
             .WithEnvironmentVariable(AgentModeBuildxDispatcher.ModeVariable, "")
             .WithEnvironmentVariable(AgentModeBuildxDispatcher.BypassVariable, "")
-            .WithEnvironmentVariable(AgentModeBuildxDispatcher.BuildxPathVariable, probe)
             .Execute("build", "-c", "Release with spaces", "-v:" + verbosity);
 
         result.ExitCode.Should().Be(37);
@@ -386,11 +368,10 @@ public class AgentModeBuildxTests : SdkTest
         var asset = TestAssetsManager.CopyTestAsset("TestAppSimple", identifier: verbosity).WithSource();
         var result = new DotnetCommand(Log).WithWorkingDirectory(asset.Path)
             .WithEnvironmentVariable(AgentModeBuildxDispatcher.ModeVariable, "on")
-            .WithEnvironmentVariable(AgentModeBuildxDispatcher.BuildxPathVariable, "not-a-tool")
             .Execute("build", "--no-dependencies", "--no-restore", "-v:" + verbosity);
         result.ExitCode.Should().NotBe(0);
         result.StdOut.Should().NotContain("Agent mode: using experimental buildx.");
-        result.StdErr.Should().Contain("unsupported-option:no-dependencies").And.NotContain("not-a-tool");
+        result.StdErr.Should().Contain("unsupported-option:no-dependencies");
         if (!SdkTestContext.IsLocalized())
         {
             result.StdErr.Should().Contain("Agent mode: using the stock SDK (unsupported-option:no-dependencies).");
@@ -407,10 +388,10 @@ public class AgentModeBuildxTests : SdkTest
         var asset = TestAssetsManager.CopyTestAsset("TestAppSimple", identifier: property.Replace(':', '_')).WithSource();
         var result = new DotnetCommand(Log).WithWorkingDirectory(asset.Path)
             .WithEnvironmentVariable(AgentModeBuildxDispatcher.ModeVariable, "on")
-            .WithEnvironmentVariable(AgentModeBuildxDispatcher.BuildxPathVariable, "not-a-tool")
             .Execute("build", property, "--no-restore");
         result.ExitCode.Should().NotBe(0);
-        result.StdErr.Should().NotContain("hello world").And.NotContain("not-a-tool");
+        result.StdOut.Should().NotContain("Agent mode: using experimental buildx.");
+        result.StdErr.Should().NotContain("hello world");
         result.StdErr.Should().Contain("(msbuild-property-override)");
         if (!SdkTestContext.IsLocalized())
         {
@@ -435,7 +416,6 @@ public class AgentModeBuildxTests : SdkTest
             .WithEnvironmentVariable("AI_AGENT", "github_copilot_app_agent")
             .WithEnvironmentVariable(AgentModeBuildxDispatcher.ModeVariable, "")
             .WithEnvironmentVariable(AgentModeBuildxDispatcher.BypassVariable, "")
-            .WithEnvironmentVariable(AgentModeBuildxDispatcher.BuildxPathVariable, "")
             .WithEnvironmentVariable("NUGET_PACKAGES", Path.Combine(asset.Path, "packages"))
             .Execute();
 
@@ -474,7 +454,6 @@ public class AgentModeBuildxTests : SdkTest
             .WithEnvironmentVariable("AI_AGENT", "github_copilot_app_agent")
             .WithEnvironmentVariable(AgentModeBuildxDispatcher.ModeVariable, "auto")
             .WithEnvironmentVariable(AgentModeBuildxDispatcher.BypassVariable, "")
-            .WithEnvironmentVariable(AgentModeBuildxDispatcher.BuildxPathVariable, "")
             .WithEnvironmentVariable("NUGET_PACKAGES", Path.Combine(asset.Path, "packages"))
             .Execute();
 
@@ -511,7 +490,6 @@ public class AgentModeBuildxTests : SdkTest
             .WithEnvironmentVariable("AI_AGENT", "github_copilot_app_agent")
             .WithEnvironmentVariable(AgentModeBuildxDispatcher.ModeVariable, "auto")
             .WithEnvironmentVariable(AgentModeBuildxDispatcher.BypassVariable, "")
-            .WithEnvironmentVariable(AgentModeBuildxDispatcher.TestxPathVariable, "")
             .WithEnvironmentVariable("NUGET_PACKAGES", Path.Combine(asset.Path, "packages"))
             .Execute();
 
@@ -524,7 +502,141 @@ public class AgentModeBuildxTests : SdkTest
             .And.NotContain("--server");
     }
 
-    private TestAsset CreateToolFeed(string packageId, string commandName, string identifier)
+    [TestMethod]
+    public void LocalToolManifestPinsVersionAndAutoRestoresOnFreshCheckout()
+    {
+        var asset = CreateToolFeed("Microsoft.DotNet.BuildX", "dotnet-buildx", "manifest-pin", version: "1.0.0-preview");
+        string feed = Path.Combine(asset.Path, "feed");
+        string projectDirectory = Path.Combine(asset.Path, "AgentToolProbe");
+        File.WriteAllText(Path.Combine(projectDirectory, "Program.cs"), """
+            System.Console.WriteLine("acquired-tool");
+            System.Console.WriteLine("version=2.0.0-preview");
+            return 37;
+            """);
+        new DotnetPackCommand(Log).WithWorkingDirectory(projectDirectory)
+            .WithEnvironmentVariable(AgentModeBuildxDispatcher.ModeVariable, "off")
+            .Execute("-p:Version=2.0.0-preview", "-o", feed).Should().Pass();
+
+        Directory.CreateDirectory(Path.Combine(asset.Path, ".config"));
+        File.WriteAllText(Path.Combine(asset.Path, ".config", "dotnet-tools.json"), """
+            {
+              "version": 1,
+              "isRoot": true,
+              "tools": {
+                "microsoft.dotnet.buildx": {
+                  "version": "1.0.0-preview",
+                  "commands": [
+                    "dotnet-buildx"
+                  ]
+                }
+              }
+            }
+            """);
+        File.WriteAllText(Path.Combine(asset.Path, "App.csproj"), "<Project />");
+
+        string packages = Path.Combine(asset.Path, "packages");
+        string home = Path.Combine(asset.Path, "home");
+
+        // First run on a fresh checkout: auto-restores the manifest-pinned 1.0.0-preview instead of failing or floating to 2.0.0-preview.
+        var first = new DotnetCommand(Log, "build", "App.csproj")
+            .WithWorkingDirectory(asset.Path)
+            .WithEnvironmentVariable("DOTNET_CLI_ENABLEAOT", "false")
+            .WithEnvironmentVariable("AI_AGENT", "github_copilot_app_agent")
+            .WithEnvironmentVariable(AgentModeBuildxDispatcher.ModeVariable, "auto")
+            .WithEnvironmentVariable(AgentModeBuildxDispatcher.BypassVariable, "")
+            .WithEnvironmentVariable("NUGET_PACKAGES", packages)
+            .WithEnvironmentVariable("DOTNET_CLI_HOME", home)
+            .WithEnvironmentVariable("DOTNET_ADD_GLOBAL_TOOLS_TO_PATH", "0")
+            .WithEnvironmentVariable("DOTNET_GENERATE_ASPNET_CERTIFICATE", "0")
+            .Execute();
+
+        first.ExitCode.Should().Be(37);
+        first.StdOut.Should().Contain("version=1.0.0-preview")
+            .And.NotContain("version=2.0.0-preview")
+            .And.Contain("bypass=1")
+            .And.Contain("sdk=" + SdkTestContext.Current.ToolsetUnderTest.SdkFolderUnderTest);
+
+        // Second run reuses the now-restored local tool cache.
+        var second = new DotnetCommand(Log, "build", "App.csproj")
+            .WithWorkingDirectory(asset.Path)
+            .WithEnvironmentVariable("DOTNET_CLI_ENABLEAOT", "false")
+            .WithEnvironmentVariable("AI_AGENT", "github_copilot_app_agent")
+            .WithEnvironmentVariable(AgentModeBuildxDispatcher.ModeVariable, "auto")
+            .WithEnvironmentVariable(AgentModeBuildxDispatcher.BypassVariable, "")
+            .WithEnvironmentVariable("NUGET_PACKAGES", packages)
+            .WithEnvironmentVariable("DOTNET_CLI_HOME", home)
+            .WithEnvironmentVariable("DOTNET_ADD_GLOBAL_TOOLS_TO_PATH", "0")
+            .WithEnvironmentVariable("DOTNET_GENERATE_ASPNET_CERTIFICATE", "0")
+            .Execute();
+
+        second.ExitCode.Should().Be(37);
+        second.StdOut.Should().Contain("version=1.0.0-preview");
+
+        // Explicit alias also resolves the pinned manifest version.
+        var explicitAlias = new DotnetCommand(Log, "buildx", "App.csproj")
+            .WithWorkingDirectory(asset.Path)
+            .WithEnvironmentVariable("DOTNET_CLI_ENABLEAOT", "false")
+            .WithEnvironmentVariable(AgentModeBuildxDispatcher.ModeVariable, "off")
+            .WithEnvironmentVariable("NUGET_PACKAGES", packages)
+            .WithEnvironmentVariable("DOTNET_CLI_HOME", home)
+            .WithEnvironmentVariable("DOTNET_ADD_GLOBAL_TOOLS_TO_PATH", "0")
+            .WithEnvironmentVariable("DOTNET_GENERATE_ASPNET_CERTIFICATE", "0")
+            .Execute();
+
+        explicitAlias.ExitCode.Should().Be(37);
+        explicitAlias.StdOut.Should().Contain("version=1.0.0-preview");
+    }
+
+    [TestMethod]
+    public void UnrestoredLocalToolManifestFailureFallsBackToStockBuild()
+    {
+        var asset = TestAssetsManager.CopyTestAsset("TestAppSimple").WithSource();
+        string feed = Directory.CreateDirectory(Path.Combine(asset.Path, "empty-feed")).FullName;
+        File.WriteAllText(Path.Combine(asset.Path, "NuGet.Config"), $"""
+            <configuration>
+              <packageSources>
+                <clear />
+                <add key="empty" value="{feed}" />
+              </packageSources>
+            </configuration>
+            """);
+        Directory.CreateDirectory(Path.Combine(asset.Path, ".config"));
+        File.WriteAllText(Path.Combine(asset.Path, ".config", "dotnet-tools.json"), """
+            {
+              "version": 1,
+              "isRoot": true,
+              "tools": {
+                "microsoft.dotnet.buildx": {
+                  "version": "9.9.9-missing",
+                  "commands": [
+                    "dotnet-buildx"
+                  ]
+                }
+              }
+            }
+            """);
+
+        var result = new DotnetCommand(Log, "build")
+            .WithWorkingDirectory(asset.Path)
+            .WithEnvironmentVariable("DOTNET_CLI_ENABLEAOT", "false")
+            .WithEnvironmentVariable("AI_AGENT", "github_copilot_app_agent")
+            .WithEnvironmentVariable(AgentModeBuildxDispatcher.ModeVariable, "auto")
+            .WithEnvironmentVariable(AgentModeBuildxDispatcher.BypassVariable, "")
+            .WithEnvironmentVariable("NUGET_PACKAGES", Path.Combine(asset.Path, "packages"))
+            .WithEnvironmentVariable("DOTNET_CLI_HOME", Path.Combine(asset.Path, "home"))
+            .WithEnvironmentVariable("DOTNET_ADD_GLOBAL_TOOLS_TO_PATH", "0")
+            .WithEnvironmentVariable("DOTNET_GENERATE_ASPNET_CERTIFICATE", "0")
+            .Execute();
+
+        result.Should().Pass();
+        File.Exists(Path.Combine(asset.Path, "bin", "Debug", ToolsetInfo.CurrentTargetFramework, "TestAppSimple.dll"))
+            .Should().BeTrue();
+        result.StdErr.Should().Contain("tool-acquisition-failed")
+            .And.Contain("Microsoft.DotNet.BuildX");
+        result.StdOut.Should().NotContain("Agent mode: using experimental buildx.");
+    }
+
+    private TestAsset CreateToolFeed(string packageId, string commandName, string identifier, string version = "1.0.0-preview")
     {
         const string projectName = "AgentToolProbe";
         TestProject project = new(projectName)
@@ -535,10 +647,11 @@ public class AgentModeBuildxTests : SdkTest
         project.AdditionalProperties["PackAsTool"] = "true";
         project.AdditionalProperties["PackageId"] = packageId;
         project.AdditionalProperties["ToolCommandName"] = commandName;
-        project.AdditionalProperties["Version"] = "1.0.0-preview";
-        project.SourceFiles["Program.cs"] = """
+        project.AdditionalProperties["Version"] = version;
+        project.SourceFiles["Program.cs"] = $$"""
             System.Console.WriteLine("acquired-tool");
-            System.Console.WriteLine("bypass=" + System.Environment.GetEnvironmentVariable("DOTNET_AGENT_DISPATCH_BYPASS"));
+            System.Console.WriteLine("version={{version}}");
+            System.Console.WriteLine("bypass=" + System.Environment.GetEnvironmentVariable("__DOTNET_AGENT_DISPATCH_BYPASS"));
             System.Console.WriteLine("sdk=" + System.Environment.GetEnvironmentVariable("BUILDX_SDK_PATH"));
             System.Console.WriteLine("host=" + System.Environment.GetEnvironmentVariable("DOTNET_HOST_PATH"));
             System.Console.WriteLine("cwd=" + System.Environment.CurrentDirectory);
