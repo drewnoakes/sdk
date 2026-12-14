@@ -828,12 +828,14 @@ internal class NuGetPackageDownloader : INuGetPackageDownloader
         CancellationToken cancellationToken,
         PackageSourceLocation packageSourceLocation = null)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         IPackageSearchMetadata packageMetadata;
 
         IEnumerable<PackageSource> packagesSources = LoadNuGetSources(packageId, packageSourceLocation);
         (var source, packageMetadata) = await GetMatchingVersionInternalAsync(packageId.ToString(), packagesSources,
                 versionRange, cancellationToken).ConfigureAwait(false);
 
+        cancellationToken.ThrowIfCancellationRequested();
         return (packageMetadata.Identity.Version, source);
     }
 

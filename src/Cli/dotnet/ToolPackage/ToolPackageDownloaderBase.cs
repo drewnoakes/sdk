@@ -608,21 +608,26 @@ internal abstract class ToolPackageDownloaderBase : IToolPackageDownloader
             return false;
         }
 
-        IEnumerable<NuGetVersion> installedVersions = _fileSystem.Directory
+        List<NuGetVersion> installedVersions = _fileSystem.Directory
             .EnumerateDirectories(packageRootDirectory)
             .Select(Path.GetFileName)
             .Select(version => NuGetVersion.TryParse(version, out NuGetVersion? parsedVersion) ? parsedVersion : null)
-            .Where(version => version is not null && IsPackageInstalled(packageId, version, _localToolDownloadDir.Value))
-            .Cast<NuGetVersion>();
+            .OfType<NuGetVersion>()
+            .Where(version => IsPackageInstalled(packageId, version, _localToolDownloadDir.Value))
+            .ToList();
 
-        NuGetVersion? bestVersion = versionRange.FindBestMatch(installedVersions);
-        if (bestVersion is null)
+        while (versionRange.FindBestMatch(installedVersions) is { } bestVersion)
         {
-            toolPackage = null;
-            return false;
+            if (TryGetDownloadedTool(packageId, bestVersion, targetFramework, verbosity, out toolPackage))
+            {
+                return true;
+            }
+            // A RID-specific payload may be missing even when the primary package is present.
+            installedVersions.Remove(bestVersion);
         }
 
-        return TryGetDownloadedTool(packageId, bestVersion, targetFramework, verbosity, out toolPackage);
+        toolPackage = null;
+        return false;
     }
 
     private PackageId? ResolveRidSpecificPackage(PackageId packageId,

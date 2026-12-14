@@ -3764,6 +3764,16 @@ Proceed?</source>
         <target state="translated">도구 패키지 다운로드를 확인해야 합니다. 대화형 모드에서 실행하거나 "--yes" 명령줄 옵션을 사용하여 확인하세요.</target>
         <note>{Locked="--yes"}</note>
       </trans-unit>
+      <trans-unit id="ToolExecuteCachedToolFeedProbeFailed">
+        <source>Using cached {0} version {1}: the package feed check failed. {2}</source>
+        <target state="new">Using cached {0} version {1}: the package feed check failed. {2}</target>
+        <note>{0} is a package ID, {1} is a version, and {2} is the feed error. Verbose output only.</note>
+      </trans-unit>
+      <trans-unit id="ToolExecuteCachedToolFeedProbeTimedOut">
+        <source>Using cached {0} version {1}: the package feed check exceeded {2} ms.</source>
+        <target state="new">Using cached {0} version {1}: the package feed check exceeded {2} ms.</target>
+        <note>{0} is a package ID, {1} is a version, and {2} is the feed-check timeout in milliseconds. Verbose output only.</note>
+      </trans-unit>
       <trans-unit id="ToolExecuteCommandDescription">
         <source>Executes a tool from source without permanently installing it.</source>
         <target state="translated">영구적으로 설치하지 않고 원본에서 도구를 실행합니다.</target>

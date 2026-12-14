@@ -3090,4 +3090,12 @@ Proceed?</value>
     <value>runtime: {0}</value>
     <comment>Additional runtime information after the test assembly's target framework and process architecture. {0} is a compact runtime moniker such as net481 or net9.0.</comment>
   </data>
+  <data name="ToolExecuteCachedToolFeedProbeTimedOut" xml:space="preserve">
+    <value>Using cached {0} version {1}: the package feed check exceeded {2} ms.</value>
+    <comment>{0} is a package ID, {1} is a version, and {2} is the feed-check timeout in milliseconds. Verbose output only.</comment>
+  </data>
+  <data name="ToolExecuteCachedToolFeedProbeFailed" xml:space="preserve">
+    <value>Using cached {0} version {1}: the package feed check failed. {2}</value>
+    <comment>{0} is a package ID, {1} is a version, and {2} is the feed error. Verbose output only.</comment>
+  </data>
 </root>

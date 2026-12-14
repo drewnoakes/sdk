@@ -33,9 +33,21 @@ Arguments after the alias are forwarded to the tool, including runner arguments 
 `--`. The SDK expands response files before either installed-tool execution or package
 acquisition. Acquisition errors and tool exit codes are returned without retrying the command.
 These explicit aliases work independently of `DOTNET_AGENT_MODE`.
-One-shot acquisition uses this baseline's normal NuGet cache and version lookup;
-cached package bytes do not guarantee offline version resolution. Use an installed
-tool or an explicit tool-path override for a feed-independent invocation.
+One-shot execution first selects a complete cached tool satisfying the requested
+NuGet version range, including its required RID-specific payload. An exact cached
+version requires no feed lookup. For floating or non-exact requests, a cached tool
+permits an opportunistic feed update check with a **100 ms** default cancellation
+budget. A newer version found in time is acquired normally; an unavailable feed or
+expired probe keeps the compatible cached tool. Stable/prerelease and range selection
+use the same NuGet matching rules as feed resolution.
+
+`DNX_FEED_TIMEOUT_MILLISECONDS` can set a positive probe budget; invalid values use
+100 ms. This bounds only the cached tool's update check, not a cold acquisition or
+the download of a newly discovered version. `--no-cache` bypasses cached-version
+selection and requires normal feed resolution. Probe failures/timeouts are explained
+at verbose logging level; configuration errors and caller cancellation are not
+silently treated as offline success. New acquisitions continue to use normal NuGet
+configuration, authentication, and source mapping.
 
 For transparent Agent Mode routing, an acquisition failure instead prints the cause,
 the stable `tool-acquisition-failed` reason, and recovery guidance, then invokes the
