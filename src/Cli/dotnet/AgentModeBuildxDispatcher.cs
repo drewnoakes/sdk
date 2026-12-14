@@ -47,7 +47,7 @@ internal static class AgentModeBuildxDispatcher
             return false;
         }
         reason = "dispatch-error";
-        if (!IsEnabled(Environment.GetEnvironmentVariable, new LLMEnvironmentDetectorForTelemetry()))
+        if (!IsEnabled(Environment.GetEnvironmentVariable, CommandServices.CreateDefault().LLMEnvironmentDetector))
         {
             reason = Environment.GetEnvironmentVariable(BypassVariable) == "1" ? "recursive-bypass"
                 : Environment.GetEnvironmentVariable(ModeVariable)?.ToLowerInvariant() is "off" or "false" or "0" ? "disabled"

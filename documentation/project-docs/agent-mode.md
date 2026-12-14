@@ -19,8 +19,11 @@ uses the shared `dnx` handler in-process to acquire the package from the caller'
 The pinned internal-package setup below remains a reproducible evaluation option;
 it takes precedence over resolution and acquisition.
 
-The SDK source baseline for this prototype is `c70b3856e7948678daa3950ec5517759754bf47c`.
-Compare the prototype delta against that baseline, not an older fork's `origin/main`.
+This integration is rebased onto upstream `main` at
+`b30a646cb33f3f2699335778e9edf23ef27f461c`. Compare against `upstream/main`, not an
+older fork's `origin/main`. The original prototype baseline was
+`c70b3856e7948678daa3950ec5517759754bf47c`; earlier qualification results must retain
+their original SDK/package identities rather than being presented as new-baseline runs.
 
 ### Explicit tool aliases
 
@@ -72,9 +75,9 @@ tool package.
 
 The relevant flows are:
 
-1. **Provisioning:** [Prototype.ps1](../../.github/skills/agent-mode-buildx/scripts/Prototype.ps1)
+1. **Provisioning:** [Prototype.ps1](../../.agents/skills/agent-mode-buildx/scripts/Prototype.ps1)
    builds the custom SDK and installs the pinned tools.
-   [CreatePackagedServerHost.cs](../../.github/skills/agent-mode-buildx/scripts/CreatePackagedServerHost.cs)
+   [CreatePackagedServerHost.cs](../../.agents/skills/agent-mode-buildx/scripts/CreatePackagedServerHost.cs)
    copies the package's server files and generates the launcher from the bootstrap
    SDK's apphost template. This is an ordinary managed application launch, not another
    SDK entry point.
@@ -114,7 +117,7 @@ A regular clone or a Git worktree is suitable; using a worktree is not required.
 From the repository root:
 
 ```powershell
-$prototype = '.github\skills\agent-mode-buildx\scripts\Prototype.ps1'
+$prototype = '.agents\skills\agent-mode-buildx\scripts\Prototype.ps1'
 pwsh -NoProfile -File $prototype Setup
 pwsh -NoProfile -File $prototype Verify
 pwsh -NoProfile -File $prototype Shell
@@ -196,10 +199,11 @@ build is a cold resident-engine check, independent of previous demo/cache state.
 It retains command logs and exact SDK/package identity in
 `artifacts\agent-mode\verification.json`, then stops that sample's resident server.
 The sample's framework comes from the built SDK's bundled consumer-version metadata,
-not the repository's internal assembly TFM (currently `net11.0` and `net12.0`, respectively).
+not the repository's internal assembly TFM. `verification.json` records both values
+for the SDK actually qualified.
 SDK regression tests are under `AgentModeBuildxTests`, `AgentModeTestxTests`, and
 `ToolCommandAliasesTests`; run them through the
-[run-tests workflow](../../.github/skills/run-tests/SKILL.md).
+[run-tests workflow](../../.agents/skills/run-tests/SKILL.md).
 
 `Shell` changes only a child process's environment. Exit it to undo the configuration.
 Agent detection is still required there; a human can set `DOTNET_AGENT_MODE=on` in
@@ -298,9 +302,9 @@ below records the migration and the checks required for subsequent updates.
    `artifacts\agent-mode\tools` to a clearly named, unused backup directory. Retain the
    old version's `build-server` directory. Update `$packageVersion`, `$packageSha256`,
    and `$testxPackageSha256`
-   in [Prototype.ps1](../../.github/skills/agent-mode-buildx/scripts/Prototype.ps1) to the
+   in [Prototype.ps1](../../.agents/skills/agent-mode-buildx/scripts/Prototype.ps1) to the
    candidate's exact version and acquired SHA-256. Update this guide and the
-   [skill](../../.github/skills/agent-mode-buildx/SKILL.md), including versioned example
+   [skill](../../.agents/skills/agent-mode-buildx/SKILL.md), including versioned example
    paths. Setup intentionally rejects an installed tool that does not match the pins.
    Keep renamed packages in separate installations too: the new settings do not address
    an old FastBuild server, so stop it using the old script before switching versions.
@@ -310,7 +314,7 @@ below records the migration and the checks required for subsequent updates.
    the actual resident engine, repeated/edited outputs, selected SDK, supported argument
    mapping, stock controls, failure propagation, capture completion, and cleanup to pass.
    Run affected SDK regression tests through the
-   [run-tests workflow](../../.github/skills/run-tests/SKILL.md), especially
+   [run-tests workflow](../../.agents/skills/run-tests/SKILL.md), especially
    `AgentModeBuildxTests`, `AgentModeTestxTests`, and `ToolCommandAliasesTests` when invocation or routing changes. Retain the new
    `verification.json` and logs with their version, hash, architecture, and server
    identity. Qualify on every platform that will be used for the demo.
@@ -354,7 +358,7 @@ Repeat these qualification checks for any subsequent package migration:
   across cold, no-op, and edited builds with correct output, selected SDK, and actual
   server reuse. Cover separated/attached spellings, values with spaces, repeated
   options/precedence, verbosity errors, and no-logo behavior.
-- [ ] Update adapter tests and run the [focused SDK workflow](../../.github/skills/run-tests/SKILL.md)
+- [ ] Update adapter tests and run the [focused SDK workflow](../../.agents/skills/run-tests/SKILL.md)
   plus the real-package verifier through managed and NativeAOT-enabled entry modes.
   Preserve errors, exit codes, cancellation, and pre-launch stock fallbacks.
 - [ ] Update the version/hash pins, compatibility matrix, and skill together, retaining
@@ -458,7 +462,7 @@ same `Setup` and `Verify` steps above. No globally installed SDK or persistent P
 changes are needed. Then open a configured shell in the evaluation repository:
 
 ```powershell
-pwsh -NoProfile -File .github\skills\agent-mode-buildx\scripts\Prototype.ps1 Shell `
+pwsh -NoProfile -File .agents\skills\agent-mode-buildx\scripts\Prototype.ps1 Shell `
   -WorkingDirectory C:\path\to\evaluation-repository
 # In that shell, check the selected SDK before starting the agent/evaluation harness:
 dotnet --version
@@ -538,20 +542,21 @@ disables Source Link, and stops automatically appending the source revision to
 informational version. These are observable build/debugging metadata changes,
 not merely an alternative location for cached outputs.
 
-Our current `Microsoft.Net.Compilers.Toolset` pin is `5.13.0-1.26508.114` and the
-assembled Roslyn targets lack that property. Evaluating `UseRoslynCompilerCache=true`
-against this payload does not activate the new feature/settings. Do not treat
-an enabled property or a successful build as evidence of compiler-cache use.
+The rebased SDK's [`Microsoft.Net.Compilers.Toolset` pin](../../eng/Version.Details.props)
+is `5.14.0-1.26564.101`,
+and its assembled Roslyn targets contain the `UseRoslynCompilerCache` property group.
+The earlier missing-targets dependency gate is therefore resolved by upstream flow.
+This integration still does not enable the property. Neither its presence nor a
+successful build proves compiler-cache use or diagnostic parity.
 
 Recommended implementation sequence:
 
-1. **Qualify a containing compiler payload first.** Prefer a matched, exactly pinned
-   compiler/task/targets payload containing the merged change, consumed through the
-   SDK's normal dependency/layout owners. Do not hand-edit generated dependency props
-   or update unrelated dependencies just to acquire this feature. A narrowly recorded
-   backport of the Roslyn target change is a fallback if flow is unavailable, not a
-   reason to reproduce its feature/path/metadata recipe in the CLI. Keep the existing
-   BuildX package pin unchanged.
+1. **Qualify the containing compiler payload.** This baseline already supplies the
+   targets; verify the matched compiler/task/targets payload before enabling caching.
+   Keep consuming it through the SDK's normal dependency/layout owners. Do not
+   hand-edit generated dependency props, update unrelated dependencies, or reproduce
+   Roslyn's feature/path/metadata recipe in the CLI. Keep the existing BuildX package
+   pin unchanged.
 2. **Make caching a separate Agent Mode capability.** Reuse the telemetry detector and
    explicit Agent Mode enable/disable policy, but do not require buildx provisioning,
    argument eligibility, or a successful redirection. The default should reach both
@@ -583,10 +588,11 @@ Recommended implementation sequence:
    `UseSharedCompilation=false`; unavailable compiler-server caching is not a cache hit.
    A same-worktree buildx/MSBuild no-op is also not a Roslyn cache hit.
 
-**Known upstream correctness gap:** Roslyn still documents that cached successful
-compilations do not replay warnings/other diagnostics. Retain the earlier `CS1030`
-warning-replay negative control and pursue the fix in Roslyn; SDK logging cannot
-reconstruct lost diagnostics. Until fixed, enabling this is an explicitly experimental
+**Upstream correctness qualification:** the linked Roslyn revision documented that
+cached successful compilations did not replay warnings/other diagnostics. Re-run the
+earlier `CS1030` warning-replay negative control with this payload and pursue any
+reproduced defect in Roslyn; SDK logging cannot reconstruct lost diagnostics. Until
+diagnostic parity is established, enabling this would be an explicitly experimental
 benchmark profile with that limitation disclosed, not a claim of diagnostic parity.
 The opt-in's Source Link/versioning changes also need to be accepted and documented;
 custom repository versioning may still prevent cross-worktree hits.
@@ -603,13 +609,13 @@ logger. Retain per-user access controls: cache contents are trusted compilation 
 The goal is the same ordinary `dotnet build` demo on macOS, starting with Apple Silicon.
 Intel macOS and Linux need separate execution evidence before claiming support.
 
-- [ ] Make [Prototype.ps1](../../.github/skills/agent-mode-buildx/scripts/Prototype.ps1)
+- [ ] Make [Prototype.ps1](../../.agents/skills/agent-mode-buildx/scripts/Prototype.ps1)
   select platform-appropriate executable names, paths, SDK bootstrap/build entry points,
   and NativeAOT library names rather than assuming `.exe`, `build.cmd`, and
   `dotnet-aot.dll`.
 - [ ] Replace `Get-CimInstance Win32_Process` with portable server identity/reuse checks,
   retaining workspace-scoped shutdown and confirmation that the owned server exits.
-- [ ] Keep the [generated apphost and Win32 manifest workaround](../../.github/skills/agent-mode-buildx/scripts/CreatePackagedServerHost.cs)
+- [ ] Keep the [generated apphost and Win32 manifest workaround](../../.agents/skills/agent-mode-buildx/scripts/CreatePackagedServerHost.cs)
   Windows-only. On Unix, qualify the package's managed-server launch path; verify
   captured output reaches EOF promptly, the resident server is reused, and cancellation
   and shutdown work. Do not substitute `--no-server` and call it equivalent evidence.
@@ -617,7 +623,7 @@ Intel macOS and Linux need separate execution evidence before claiming support.
   feed access, acquire the real pinned package and verify initial/repeated/edited builds,
   executed outputs, selected SDK, argument forwarding, telemetry opt-out, stock controls,
   and failure propagation in managed and NativeAOT-enabled entry modes.
-- [ ] Update this guide and the [agent skill](../../.github/skills/agent-mode-buildx/SKILL.md)
+- [ ] Update this guide and the [agent skill](../../.agents/skills/agent-mode-buildx/SKILL.md)
   with executable Mac setup/run/cleanup instructions and retain exact versions,
   architecture, resident-server identity, and validation results. Keep untested platforms
   explicitly marked as unvalidated.
@@ -679,7 +685,7 @@ independently or together.
   directory, streams, errors, exit codes, and cancellation. Unsupported or
   first-run-dependent cases must retain managed fallback before any tool launch or
   activation message; never retry a tool failure through another engine.
-- [ ] Follow the [NativeAOT integration workflow](../../.github/skills/add-dotnet-aot-command/SKILL.md):
+- [ ] Follow the [NativeAOT integration workflow](../../.agents/skills/add-dotnet-aot-command/SKILL.md):
   validate a clean native publish, actual redist/native execution, separated SDK
   layout, managed/native contract parity, and native binary-size impact. Prove that
   the eligible request bypassed managed CLI fallback; the existing

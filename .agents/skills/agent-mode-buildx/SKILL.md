@@ -21,7 +21,7 @@ Roslyn compiler caching is not enabled by this setup yet; its
 are tracked separately from buildx routing.
 
 1. From the root of your `dotnet/sdk` checkout on Windows (a regular clone or Git worktree), run
-   `pwsh -NoProfile -File .github\skills\agent-mode-buildx\scripts\Prototype.ps1 Setup`.
+   `pwsh -NoProfile -File .agents\skills\agent-mode-buildx\scripts\Prototype.ps1 Setup`.
    It bootstraps the SDK pinned by `global.json`, installs exactly
    **Microsoft.DotNet.BuildX and Microsoft.DotNet.TestX 11.13.95-preview** into that checkout, builds a Release redist,
    and creates the native apphost and unchanged packaged server bundle under

@@ -39,6 +39,7 @@ public class ToolExecuteCommandTests : SdkTest
             toolPackageDownloader: downloader.Object);
 
         Action execute = () => command.Execute(
+            TestContext.CancellationToken,
             _ => Assert.Fail("A canceled acquisition must not launch the tool."),
             _ => throw new AssertFailedException("A canceled acquisition must not run the fallback."));
 
@@ -89,6 +90,7 @@ public class ToolExecuteCommandTests : SdkTest
             It.IsAny<CancellationToken>())).ReturnsAsync((newer.Version, source));
         downloader.Setup(d => d.InstallPackage(
             It.Is<PackageLocation>(l => l.PackageSourceOverrides.Single() == source), It.IsAny<PackageId>(),
+            It.IsAny<CancellationToken>(),
             It.IsAny<VerbosityOptions>(), It.Is<VersionRange>(r => r.MinVersion == newer.Version &&
                 r.MaxVersion == newer.Version && r.IsMinInclusive && r.IsMaxInclusive),
             null, false, false, true, It.IsAny<RestoreActionConfig>())).Returns(newer).Verifiable();
@@ -210,9 +212,9 @@ public class ToolExecuteCommandTests : SdkTest
             });
         var command = CreateCommand(downloader.Object);
         Task<int> execution = command.ExecuteAsync(
+            cancellation.Token,
             _ => Assert.Fail("Canceled acquisition must not launch a tool."),
-            _ => throw new AssertFailedException("Canceled acquisition must not fall back."),
-            cancellation.Token);
+            _ => throw new AssertFailedException("Canceled acquisition must not fall back."));
         Func<Task> execute = () => execution;
         var error = (await execute.Should().ThrowAsync<Exception>()).Which;
         if (wrapped)
@@ -279,7 +281,7 @@ public class ToolExecuteCommandTests : SdkTest
         }
         foreach (string version in new[] { "1.0.0", "2.0.0", "3.0.0-preview" })
         {
-            downloader.InstallPackage(new PackageLocation(), id,
+            downloader.InstallPackage(new PackageLocation(), id, TestContext.CancellationToken,
                 versionRange: VersionRange.Parse("[" + version + "]"));
         }
 
