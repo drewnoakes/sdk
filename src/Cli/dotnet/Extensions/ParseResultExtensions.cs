@@ -114,6 +114,12 @@ public static class ParseResultExtensions
             [.. parseResult.Tokens.Select(token => token.Value)],
             (parseResult.RootCommandResult.Command as DotNetCommandDefinition)?.DiagOption);
 
+    internal static string[] GetSubArgumentsWithResponseFiles(this ParseResult parseResult, string[] arguments)
+        // Keep attached option spellings unless response-file expansion requires normalized parser tokens.
+        => arguments.Any(argument => argument.StartsWith('@'))
+            ? parseResult.GetArguments()
+            : arguments.GetSubArguments();
+
     public static string[] GetSubArguments(this string[] args) =>
         GetSubArguments(args, Parser.RootCommand.DiagOption);
 

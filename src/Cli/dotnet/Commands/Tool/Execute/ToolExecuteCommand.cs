@@ -32,14 +32,14 @@ internal sealed class ToolExecuteCommand : CommandBase<ToolExecuteCommandDefinit
     private readonly string[] _sources;
     private readonly string[] _addSource;
     private readonly VerbosityOptions _verbosity;
-    private readonly IToolPackageDownloader _toolPackageDownloader =
-        ToolPackageFactory.CreateToolPackageStoresAndDownloader().downloader;
+    private readonly IToolPackageDownloader _toolPackageDownloader;
 
     private readonly RestoreActionConfig _restoreActionConfig;
 
     private readonly ToolManifestFinder _toolManifestFinder;
 
-    public ToolExecuteCommand(ParseResult result, ToolManifestFinder? toolManifestFinder = null, string? currentWorkingDirectory = null)
+    public ToolExecuteCommand(ParseResult result, ToolManifestFinder? toolManifestFinder = null,
+        string? currentWorkingDirectory = null, IToolPackageDownloader? toolPackageDownloader = null)
         : base(result)
     {
         _packageToolIdentityArgument = result.GetValue(Definition.PackageIdentityArgument);
@@ -50,26 +50,35 @@ internal sealed class ToolExecuteCommand : CommandBase<ToolExecuteCommandDefinit
         _addSource = result.GetValue(Definition.AddSourceOption) ?? [];
         _verbosity = result.GetValue(Definition.VerbosityOption);
         _restoreActionConfig = Definition.RestoreOptions.ToRestoreActionConfig(result);
+        _toolPackageDownloader = toolPackageDownloader ?? ToolPackageFactory.CreateToolPackageStoresAndDownloader().downloader;
         _toolManifestFinder = toolManifestFinder ?? new ToolManifestFinder(new DirectoryPath(currentWorkingDirectory ?? Directory.GetCurrentDirectory()));
     }
 
     public override int Execute(CancellationToken cancellationToken) => ExecuteAsync(cancellationToken).GetAwaiter().GetResult();
 
-    internal async Task<int> ExecuteAsync(CancellationToken cancellationToken)
+    internal int Execute(CancellationToken cancellationToken, Action<Utils.Command>? configureCommand,
+        Func<Exception, int>? acquisitionFailureHandler = null)
+        => ExecuteAsync(cancellationToken, configureCommand, acquisitionFailureHandler).GetAwaiter().GetResult();
+
+    internal async Task<int> ExecuteAsync(CancellationToken cancellationToken, Action<Utils.Command>? configureCommand = null,
+        Func<Exception, int>? acquisitionFailureHandler = null)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var versionRange = VersionRangeUtilities.GetVersionRange(
             _packageToolIdentityArgument.VersionRange?.OriginalString,
             _parseResult.GetValue(Definition.VersionOption),
             _parseResult.GetValue(Definition.PrereleaseOption));
 
         PackageId packageId = new PackageId(_packageToolIdentityArgument.Id);
+        bool explicitVersionSpecified = _packageToolIdentityArgument.VersionRange is not null
+            || !string.IsNullOrEmpty(_parseResult.GetValue(Definition.VersionOption));
 
-        var toolLocationActivity = Activities.Source.StartActivity("find-tool");
+        using var toolLocationActivity = Activities.Source.StartActivity("find-tool");
         toolLocationActivity?.SetTag("tool.package.id", packageId.ToString());
         toolLocationActivity?.SetTag("tool.package.version", versionRange?.ToString() ?? "latest");
 
-        //  Look in local tools manifest first, but only if version is not specified
-        if (versionRange == null)
+        //  Look in local tools manifest first, unless an explicit version was specified
+        if (!explicitVersionSpecified)
         {
             var localToolsResolverCache = new LocalToolsResolverCache();
 
@@ -87,13 +96,28 @@ internal sealed class ToolExecuteCommand : CommandBase<ToolExecuteCommandDefinit
                     localToolsResolverCache,
                     new FileSystemWrapper());
 
-                var restoreResult = await toolPackageRestorer.InstallPackageAsync(
-                    toolManifestPackage,
-                    _configFile == null ? null : new FilePath(_configFile),
-                    cancellationToken);
+                ToolRestoreCommand.ToolRestoreResult restoreResult;
+                try
+                {
+                    restoreResult = await toolPackageRestorer.InstallPackageAsync(
+                        toolManifestPackage,
+                        _configFile == null ? null : new FilePath(_configFile),
+                        cancellationToken);
+                }
+                catch (Exception error) when (acquisitionFailureHandler is not null &&
+                    !cancellationToken.IsCancellationRequested && IsAcquisitionFailure(error))
+                {
+                    return acquisitionFailureHandler(error);
+                }
 
+                cancellationToken.ThrowIfCancellationRequested();
                 if (!restoreResult.IsSuccess)
                 {
+                    if (acquisitionFailureHandler is not null)
+                    {
+                        return acquisitionFailureHandler(new ToolPackageException(restoreResult.Message));
+                    }
+
                     Reporter.Error.WriteLine(restoreResult.Message.Red());
                     return 1;
                 }
@@ -115,10 +139,39 @@ internal sealed class ToolExecuteCommand : CommandBase<ToolExecuteCommandDefinit
                     toolManifestPackage.CommandNames.Single().Value,
                     _forwardArguments,
                     _allowRollForward,
-                    cancellationToken);
+                    cancellationToken,
+                    configureCommand);
             }
         }
 
+        IToolPackage toolPackage;
+        try
+        {
+            toolPackage = await AcquireToolAsync(packageId, versionRange, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception error) when (acquisitionFailureHandler is not null &&
+            !cancellationToken.IsCancellationRequested && IsAcquisitionFailure(error))
+        {
+            toolLocationActivity?.Stop();
+            return acquisitionFailureHandler(error);
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        toolLocationActivity?.SetTag("tool.exec.kind", "one-shot");
+        toolLocationActivity?.Stop();
+        using var toolExecuteActivity = Activities.Source.StartActivity("execute-tool");
+        toolExecuteActivity?.SetTag("tool.package.id", packageId.ToString());
+        toolExecuteActivity?.SetTag("tool.package.version", toolPackage.Version.ToString());
+        toolExecuteActivity?.SetTag("tool.runner", toolPackage.Command.Runner);
+        var commandSpec = ToolCommandSpecCreator.CreateToolCommandSpec(toolPackage.Command.Name.Value, toolPackage.Command.Executable.Value, toolPackage.Command.Runner, _allowRollForward, _forwardArguments);
+        var command = CommandFactoryUsingResolver.Create(commandSpec);
+        configureCommand?.Invoke(command);
+        return command.Execute(cancellationToken).ExitCode;
+    }
+
+    internal async Task<IToolPackage> AcquireToolAsync(
+        PackageId packageId, VersionRange? versionRange, CancellationToken cancellationToken)
+    {
         var packageLocation = new PackageLocation(
                 nugetConfig: _configFile != null ? new(_configFile) : null,
                 sourceFeedOverrides: _sources,
@@ -171,9 +224,6 @@ internal sealed class ToolExecuteCommand : CommandBase<ToolExecuteCommandDefinit
                 cancellationToken);
         }
 
-        toolLocationActivity?.SetTag("tool.exec.kind", "one-shot");
-        toolLocationActivity?.Stop();
-
         //  TargetFramework is null, which means to use the current framework.  Global tools can override the target framework to use (or select assets for),
         //  but we don't support this for local or one-shot tools.
         if (toolPackage is null &&
@@ -199,14 +249,7 @@ internal sealed class ToolExecuteCommand : CommandBase<ToolExecuteCommandDefinit
                 restoreActionConfig: _restoreActionConfig);
         }
 
-        using var toolExecuteActivity = Activities.Source.StartActivity("execute-tool");
-        toolExecuteActivity?.SetTag("tool.package.id", packageId.ToString());
-        toolExecuteActivity?.SetTag("tool.package.version", toolPackage.Version.ToString());
-        toolExecuteActivity?.SetTag("tool.runner", toolPackage.Command.Runner);
-        var commandSpec = ToolCommandSpecCreator.CreateToolCommandSpec(toolPackage.Command.Name.Value, toolPackage.Command.Executable.Value, toolPackage.Command.Runner, _allowRollForward, _forwardArguments);
-        var command = CommandFactoryUsingResolver.Create(commandSpec);
-        var result = command.Execute(cancellationToken);
-        return result.ExitCode;
+        return toolPackage;
     }
 
     internal static async Task<(NuGetVersion? version, PackageSource? source)> ProbeFeedsForBestVersionAsync(
@@ -236,7 +279,7 @@ internal sealed class ToolExecuteCommand : CommandBase<ToolExecuteCommandDefinit
         {
             return (cachedVersion, null);
         }
-        catch (Exception e) when (IsFeedProbeFailure(e))
+        catch (Exception e) when (!cancellationToken.IsCancellationRequested && IsFeedProbeFailure(e))
         {
             return (cachedVersion, null);
         }
@@ -259,4 +302,19 @@ internal sealed class ToolExecuteCommand : CommandBase<ToolExecuteCommandDefinit
     private static bool IsFeedProbeFailure(Exception exception)
         => exception is NuGetPackageNotFoundException or FatalProtocolException or HttpRequestException ||
            exception.InnerException is not null && IsFeedProbeFailure(exception.InnerException);
+
+    private static bool IsAcquisitionFailure(Exception error)
+    {
+        bool acquisitionFailure = false;
+        for (Exception? current = error; current is not null; current = current.InnerException)
+        {
+            if (current is OperationCanceledException)
+            {
+                return false;
+            }
+            acquisitionFailure |= current is NuGetPackageInstallerException or ToolPackageException
+                or FatalProtocolException or HttpRequestException;
+        }
+        return acquisitionFailure;
+    }
 }

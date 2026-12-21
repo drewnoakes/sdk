@@ -693,6 +693,49 @@ public partial class NativeEntryPointTests
     }
 
     [TestMethod]
+    [DataRow("buildx")]
+    [DataRow("testx")]
+    public void ExecuteCore_PackageAliasesDeferEvenWhenAnExternalCommandResolves(string alias)
+    {
+        WithEnvRestore(() =>
+        {
+            Environment.SetEnvironmentVariable("DOTNET_CLI_ENABLEAOT", "true");
+            Environment.SetEnvironmentVariable("DOTNET_ADD_GLOBAL_TOOLS_TO_PATH", "0");
+            Environment.SetEnvironmentVariable("DOTNET_GENERATE_ASPNET_CERTIFICATE", "0");
+            AppContext.SetData(SdkPaths.DataName, null);
+            SdkPaths.ClearSdkDirectoryCacheForTests();
+            string directory = Directory.CreateTempSubdirectory("aot-package-alias-").FullName;
+            string originalPath = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
+            try
+            {
+                if (OperatingSystem.IsWindows())
+                {
+                    File.WriteAllText(Path.Combine(directory, $"dotnet-{alias}.cmd"),
+                        "@echo off\r\nexit /b 42\r\n");
+                }
+                else
+                {
+                    string path = Path.Combine(directory, $"dotnet-{alias}");
+                    File.WriteAllText(path, "#!/bin/sh\nexit 42\n");
+                    File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                }
+                Environment.SetEnvironmentVariable("PATH", directory + Path.PathSeparator + originalPath);
+
+                int exitCode = NativeEntryPoint.ExecuteCore(
+                    hostPath: "test-host", dotnetRoot: "test-root",
+                    sdkDir: Path.Combine(directory, "missing-sdk"), hostfxrPath: "", args: [alias]);
+
+                Assert.AreEqual(1, exitCode, "The alias must defer, not return the PATH command's exit code.");
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("PATH", originalPath);
+                Directory.Delete(directory, recursive: true);
+            }
+        });
+    }
+
+    [TestMethod]
     [DataRow("de-DE", "Willkommen bei .NET")]
     [DataRow("fr-CA", "Bienvenue dans .NET")]
     [DataRow("zh-Hans", "欢迎使用 .NET")]

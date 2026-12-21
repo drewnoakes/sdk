@@ -4,6 +4,7 @@
 using Microsoft.DotNet.Cli.CommandFactory;
 using Microsoft.DotNet.Cli.CommandFactory.CommandResolution;
 using Microsoft.DotNet.Cli.Commands.New;
+using Microsoft.DotNet.Cli.Commands.Tool.Execute;
 using Microsoft.DotNet.Cli.Commands.Run;
 using Microsoft.DotNet.Cli.Extensions;
 using Microsoft.DotNet.Cli.Utils;
@@ -254,7 +255,8 @@ static unsafe partial class NativeEntryPoint
                 bool firstRunCompleted;
                 try
                 {
-                    firstRunCompleted = FirstRunExperience.Setup(parseResult);
+                    // Alias acquisition and child context have one owner in the managed CLI.
+                    firstRunCompleted = !ToolCommandAliases.IsPackageAlias(parseResult) && FirstRunExperience.Setup(parseResult);
                 }
                 catch (Exception ex)
                 {

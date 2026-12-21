@@ -89,6 +89,13 @@ deps out of `Definitions`. In the managed CLI, code that isn't AOT-safe is exclu
 from the AOT build with `#if !CLI_AOT` (the AOT project links files from `dotnet` and
 compiles with `CLI_AOT` defined).
 
+Package-backed external aliases are not registered as built-ins. Their mapping lives
+in [`ToolCommandAliases`](dotnet/Commands/Tool/Execute/ToolCommandAliases.cs), after
+normal command resolution, and reuses the existing `dnx`/tool executor.
+Transparent Agent Mode eligibility, child context, and stock fallback are owned by
+[`AgentModeBuildxDispatcher`](dotnet/AgentModeBuildxDispatcher.cs); see its
+[routing contract](../../documentation/project-docs/agent-mode.md#routing-contract).
+
 `MSBuildRuntimeReference.targets` supplies the packaged MSBuild command-line assembly
 to `dotnet` and `Microsoft.DotNet.Cli.Utils`. Internal parser APIs are accessible to the
 signed `dotnet` assembly through MSBuild's `InternalsVisibleTo`; keep those calls

@@ -8,7 +8,9 @@ using Microsoft.DotNet.Cli.Utils;
 using System.CommandLine.Parsing;
 using Microsoft.DotNet.Cli.CommandFactory;
 using Microsoft.DotNet.Cli.CommandFactory.CommandResolution;
+using Microsoft.DotNet.Cli.Commands.Tool.Execute;
 using Microsoft.DotNet.Cli.Telemetry;
+using Microsoft.DotNet.Cli.ToolPackage;
 using Microsoft.DotNet.Cli.Utils.Extensions;
 using Microsoft.DotNet.ProjectTools;
 using Microsoft.DotNet.Utilities;
@@ -140,7 +142,7 @@ public class Program
         TelemetryEventEntry.SendFiltered(new ParseResultWithGlobalJsonState(parseResult, s_globalJsonState));
         if (genericCommandHelp || parseResult.CanBeInvoked())
         {
-            return CommandInvocation.ExecuteInternalCommand(parseResult, ProcessLifecycle.CancellationToken);
+            return CommandInvocation.ExecuteInternalCommand(parseResult, ProcessLifecycle.CancellationToken, args);
         }
 
         try
@@ -183,18 +185,35 @@ public class Program
     internal static int ExecuteExternalCommand(
         string[] args,
         ParseResult parseResult,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Action<Utils.Command>? configureCommand = null,
+        Func<Exception, int>? acquisitionFailureHandler = null)
     {
         string commandName = "dotnet-" + parseResult.GetValue(Parser.RootCommand.DotnetSubCommand);
+        bool toolAlias = ToolCommandAliases.IsPackageAlias(parseResult);
+        if (toolAlias)
+        {
+            configureCommand ??= AgentModeBuildxDispatcher.ConfigureCommand;
+        }
         CommandSpec? resolvedCommandSpec = null;
         using (var lookupActivity = Activities.Source.StartActivity("lookup-external-command"))
         {
             lookupActivity?.AddTag("command.name", commandName);
-            resolvedCommandSpec = CommandResolver.TryResolveCommandSpec(
-                new DefaultCommandResolverPolicy(),
-                commandName,
-                args.GetSubArguments(),
-                FrameworkConstants.CommonFrameworks.NetStandardApp15);
+            try
+            {
+                resolvedCommandSpec = CommandResolver.TryResolveCommandSpec(
+                    new DefaultCommandResolverPolicy(),
+                    commandName,
+                    toolAlias ? parseResult.GetSubArgumentsWithResponseFiles(args) : args.GetSubArguments(),
+                    FrameworkConstants.CommonFrameworks.NetStandardApp15);
+            }
+            catch (LocalToolNeedsRestoreException error) when (toolAlias &&
+                ToolCommandAliases.GetPackageId(parseResult.GetValue(Parser.RootCommand.DotnetSubCommand)) is { } aliasPackageId &&
+                error.PackageId.Equals(new PackageId(aliasPackageId)))
+            {
+                // Hand off unrestored local-manifest alias pins to ToolExecuteCommand so it can
+                // restore and run the pinned version (or fall back to stock on restore failure).
+            }
         }
 
         if (resolvedCommandSpec is null && TryRunFileBasedApp(parseResult) is { } fileBasedAppExitCode)
@@ -202,7 +221,13 @@ public class Program
             return fileBasedAppExitCode;
         }
 
+        if (resolvedCommandSpec is null && ToolCommandAliases.TryParseAsToolExecute(parseResult, args) is { } toolExecuteParseResult)
+        {
+            return new ToolExecuteCommand(toolExecuteParseResult).Execute(cancellationToken, configureCommand, acquisitionFailureHandler);
+        }
+
         var resolvedCommand = CommandFactoryUsingResolver.CreateOrThrow(commandName, resolvedCommandSpec);
+        configureCommand?.Invoke(resolvedCommand);
         using var __ = Activities.Source.StartActivity("execute-extensible-command");
         return resolvedCommand.Execute(cancellationToken).ExitCode;
     }
